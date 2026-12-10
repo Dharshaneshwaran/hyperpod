@@ -168,6 +168,14 @@ type inferResp struct {
 	// because the model finished. Without this the answer just ends mid-sentence
 	// and the caller cannot tell an incomplete answer from a complete one.
 	Truncated bool `json:"truncated,omitempty"`
+	// GeneratedChunks counts streamed content chunks (about one per token).
+	GeneratedChunks int `json:"generated_chunks,omitempty"`
+	// ResumedAt lists the chunk counts at which the pipeline died and the
+	// answer was continued on a rebuilt pipeline instead of restarted.
+	ResumedAt []int `json:"resumed_at,omitempty"`
+	// RecoverySecs is, per resume, the time from the detected failure to the
+	// rebuilt pipeline being ready.
+	RecoverySecs []float64 `json:"recovery_secs,omitempty"`
 }
 
 // workerRunReq/Resp mirror the worker's POST /run contract.
@@ -305,10 +313,18 @@ func (s *server) handleInferSmall(w http.ResponseWriter, req inferReq) {
 //     llama.cpp's own load log, instead of a fixed label.
 func (s *server) handleInferSupervised(w http.ResponseWriter, req inferReq) {
 	const maxAttempts = 3
+	// A rebuild that is holding a partial answer keeps waiting this long for
+	// the new pipeline, instead of answering "still loading" and losing it.
+	const resumeLoadLimit = 10 * time.Minute
 	var lastErr error
+	st := &resumeState{}
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if err := s.sup.ensure(s.pool, s.sup.inferWait); err != nil {
-			if errors.Is(err, errLoading) {
+			if errors.Is(err, errLoading) && st.chunks > 0 {
+				log.Printf("infer attempt %d: rebuilt pipeline still loading; holding %d generated chunks and waiting", attempt, st.chunks)
+				err = s.sup.waitReady(resumeLoadLimit)
+			}
+			if err != nil && errors.Is(err, errLoading) {
 				// Still loading: answer now instead of hanging. The load continues.
 				info := s.sup.info()
 				writeJSON(w, http.StatusServiceUnavailable, inferResp{
@@ -319,25 +335,27 @@ func (s *server) handleInferSupervised(w http.ResponseWriter, req inferReq) {
 				})
 				return
 			}
-			lastErr = fmt.Errorf("pipeline not available: %w", err)
-			log.Printf("infer attempt %d: %v", attempt, lastErr)
-			continue
-		}
-		text, finish, err := s.sup.completion(context.Background(), req.Prompt, req.NPredict)
-		if err == nil {
-			info := s.sup.info()
-			label := "big tier · local only"
-			if info.Split {
-				label = "big tier · split"
+			if err != nil {
+				lastErr = fmt.Errorf("pipeline not available: %w", err)
+				log.Printf("infer attempt %d: %v", attempt, lastErr)
+				continue
 			}
-			writeJSON(w, http.StatusOK, inferResp{
-				OK:        true,
-				WorkerID:  label,
-				Text:      text,
-				Placement: info.describe(),
-				Split:     info.Split,
-				Truncated: finish == "length",
-			})
+		}
+		st.markRecovered()
+
+		left := st.remaining(req.NPredict)
+		if left <= 0 {
+			// The limit was reached exactly as the node died.
+			s.writeResumed(w, st, "length")
+			return
+		}
+		if st.chunks > 0 {
+			log.Printf("infer attempt %d: RESUMING after %d generated chunks (%d left)", attempt, st.chunks, left)
+		}
+		res, err := streamCompletion(context.Background(), s.sup.baseURL(), req.Prompt, st.partial(), left)
+		st.add(res)
+		if err == nil {
+			s.writeResumed(w, st, res.Finish)
 			return
 		}
 		lastErr = err
@@ -356,9 +374,35 @@ func (s *server) handleInferSupervised(w http.ResponseWriter, req inferReq) {
 			log.Printf("infer attempt %d failed but llama-server is still running: %v", attempt, err)
 			break
 		}
-		log.Printf("infer attempt %d failed and llama-server exited (a node died): %v -- rebuilding and re-running", attempt, err)
+		st.markFailure()
+		log.Printf("infer attempt %d failed and llama-server exited (a node died) after %d generated chunks: %v -- rebuilding and resuming",
+			attempt, st.chunks, err)
 	}
 	writeJSON(w, http.StatusBadGateway, inferResp{OK: false, Error: fmt.Sprintf("inference failed: %v", lastErr)})
+}
+
+// writeResumed sends the combined answer and records whether it was resumed.
+func (s *server) writeResumed(w http.ResponseWriter, st *resumeState, finish string) {
+	info := s.sup.info()
+	label := "big tier · local only"
+	if info.Split {
+		label = "big tier · split"
+	}
+	if len(st.resumedAt) > 0 {
+		log.Printf("infer: answer completed after %d resume(s) at chunks %v; recovery seconds %v",
+			len(st.resumedAt), st.resumedAt, st.recovery)
+	}
+	writeJSON(w, http.StatusOK, inferResp{
+		OK:              true,
+		WorkerID:        label,
+		Text:            strings.TrimSpace(st.partial()),
+		Placement:       info.describe(),
+		Split:           info.Split,
+		Truncated:       finish == "length",
+		GeneratedChunks: st.chunks,
+		ResumedAt:       st.resumedAt,
+		RecoverySecs:    st.recovery,
+	})
 }
 
 // handlePipeline reports the big-tier pipeline's real state and placement.

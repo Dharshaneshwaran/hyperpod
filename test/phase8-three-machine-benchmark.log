@@ -1,0 +1,145 @@
+HyperPod — three-machine benchmark, all-NVIDIA pool (2 Nov 2026)
+================================================================================
+This run uses a different pool from the earlier phases: the M4 Mac was down, and
+a second Windows laptop joined. Every device therefore reported free VRAM, so
+HyperPod's own scheduler ran rather than falling back to llama.cpp-auto.
+
+Machines
+  Controller : ROG, Linux, RTX 3050 Laptop (4096 MiB)        192.168.1.20
+  Worker     : KAMALESH, Windows, RTX 4050 Laptop (6141 MiB) 192.168.1.5:50052
+  Worker     : LAPTOP-J2ULDUCA, Windows, RTX 4050 (6141 MiB) 192.168.1.29:50052
+
+Network
+  Wi-Fi SSID Krish_5g, 5 GHz, 80 MHz.
+  Signal -54 dBm at the start of the 8B runs, -49 dBm at the local baseline.
+  Driver-reported tx 263.3 then 351.0 Mbit/s; rx 780.0 Mbit/s. These are
+  physical-layer rates, not achieved application throughput.
+
+llama.cpp
+  version 0.7.0-dev (build 1, commit caa8191), CUDA + RPC.
+
+Method
+  One fixed prompt: "In about 100 words, explain what distributed computing is."
+  n_predict = 128. Five sequential requests against an already-loaded model;
+  the load itself is not timed. Latency is curl's time_total. Decode rate is
+  llama.cpp's own per-request eval figure, excluding prompt eval. Sampling was
+  left enabled, so token counts vary slightly between runs.
+
+--------------------------------------------------------------------------------
+1. Llama 3.2 3B Q4_K_M, LOCAL ONLY (one machine, no RPC)
+--------------------------------------------------------------------------------
+  run  latency (s)   tokens   decode (tok/s)
+  1    1.559248      116      75.83
+  2    1.632659      123      75.70
+  3    1.527677      115      75.59
+  4    1.570388      118      75.61
+  5    1.523324      114      75.47
+  median latency 1.559 s; median decode 75.61 tok/s
+  spread 0.109 s and 0.36 tok/s across all five runs.
+
+  This reproduces the earlier published baseline of 75.54 tok/s to within
+  0.1 tok/s, on a different day and a different network session.
+
+--------------------------------------------------------------------------------
+2. Llama 3.2 3B Q4_K_M, SPLIT across three machines
+--------------------------------------------------------------------------------
+  Scheduler: measured-free-vram, weights 2347,2191,3204, reserve 512 MiB/device.
+  Placement reported by llama.cpp:
+    CPU_Mapped                       308 MiB
+    CUDA0 (ROG)                      950 MiB
+    RPC0[192.168.1.29:50052]         514 MiB
+    RPC0[192.168.1.5:50052]          454 MiB
+
+  run  latency (s)   tokens   decode (tok/s)
+  1    35.385843     119      3.42
+  2    73.766733     119      1.63     <- outlier, see note
+  3    34.300061     120      3.62
+  4    32.243223     115      3.70
+  5    33.244284     117      3.67
+  median latency 34.300 s; median decode 3.62 tok/s
+
+  Note on run 2: 613 ms per token against roughly 275 ms for the others, with
+  the same token count. The cause was not isolated. It is reported rather than
+  discarded, because a single run more than doubling is itself a result about
+  how stable this configuration is.
+
+--------------------------------------------------------------------------------
+3. Llama 3.1 8B Q8_0 (8.54 GB), SPLIT across three machines
+--------------------------------------------------------------------------------
+  Scheduler: measured-free-vram, weights 4385,4509,3204, reserve 512 MiB/device.
+  Placement reported by llama.cpp:
+    CPU_Mapped                       532 MiB
+    CUDA0 (ROG)                     2080 MiB
+    RPC0[192.168.1.29:50052]        2652 MiB
+    RPC0[192.168.1.5:50052]         2873 MiB
+                                   --------
+                                    8137 MiB
+
+  run  latency (s)   response chars   decode (tok/s)
+  1    24.681317     687              5.77
+  2    22.656107     671              5.64
+  3    23.292443     684              5.10
+  4    22.637224     651              5.42
+  5    21.159442     658              6.16
+  median latency 22.656 s; median decode 5.64 tok/s
+
+  This model's 8145 MiB of weights is roughly twice the controller's 4096 MiB
+  GPU. It cannot run on any single machine in this pool. Worker memory during
+  the run, from their own nvidia-smi: KAMALESH 3438 MiB in use,
+  LAPTOP-J2ULDUCA 3282 MiB in use.
+
+--------------------------------------------------------------------------------
+Summary
+--------------------------------------------------------------------------------
+  configuration                 median latency   median decode
+  3B local only, 1 machine         1.559 s        75.61 tok/s
+  3B split, 3 machines            34.300 s         3.62 tok/s
+  8B Q8_0 split, 3 machines       22.656 s         5.64 tok/s
+
+Two findings.
+
+  Adding a third machine made the 3B SLOWER, not faster. The earlier two-machine
+  split measured 11.79 tok/s; three machines gives 3.62, a factor of 3.3 worse.
+  Local inference is now 20.9x faster than the three-machine split. Each device
+  added to a layer split adds a network hop that every token must traverse, and
+  the hops are sequential: the devices take turns rather than working at once.
+  Pooling machines buys aggregate memory, not aggregate compute.
+
+  The 8B ran FASTER than the 3B on the same three machines, 5.64 against 3.62
+  tok/s. This is measured and not explained. Both configurations use the same
+  number of devices and therefore the same number of hops per token, so hop
+  count alone does not account for it. No mechanism is claimed here.
+
+--------------------------------------------------------------------------------
+GPU utilisation during inference
+--------------------------------------------------------------------------------
+Sampled every two seconds through the workers' own telemetry while an 8B request
+was generating, to check whether remote GPUs were doing work at all:
+
+  elapsed   KAMALESH   LAPTOP-J2ULDUCA   controller
+    2 s        0%           0%              0%
+    6 s      100%           0%             12%
+   10 s      100%           0%             32%
+   14 s       12%          11%             46%
+   20 s       37%          31%              0%
+   22 s       25%          31%             46%
+
+All three devices reach non-zero utilisation at different moments, and the
+controller drops to 0% while a worker is at 37%. That pattern is the handoff:
+with a layer split only one device computes at a time. A single telemetry
+snapshot therefore often shows a remote GPU at 0%, which looks like an idle
+machine and is not one.
+
+--------------------------------------------------------------------------------
+Not tested in this run
+--------------------------------------------------------------------------------
+Fault tolerance was NOT exercised here. A TCP probe to a worker's RPC port
+returned "not reachable" mid-run and was initially read as a worker failure;
+that reading was wrong. ggml-rpc-server accepts one client at a time, and
+llama-server already held it, so the probe was refused by a healthy worker. A
+port probe cannot test RPC liveness while a model is loaded. The request in
+question completed normally: ok=true, 767 characters, 45.0 s.
+
+Recovery on this pool therefore remains unverified. The physical failure
+evidence stands on the earlier runs in phase6-three-node-recovery.log and
+phase7-native-benchmark.log, which used the ROG + TUF + M4 pool.

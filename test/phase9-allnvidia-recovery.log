@@ -1,0 +1,111 @@
+HyperPod — three-machine to two-machine recovery, all-NVIDIA pool (2 Nov 2026)
+================================================================================
+This is the first recovery run in which HyperPod's own scheduler chose BOTH the
+initial placement and the rebuild. In the earlier phase6 run the initial
+three-machine placement came from llama.cpp's own probing, because the M4 Mac
+reports no free Metal memory and HyperPod supplied no weights for it. Here every
+device is NVIDIA and reports a real figure, so measured-free-vram ran throughout.
+
+Machines
+  Controller : ROG, Linux, RTX 3050 Laptop (4096 MiB)        192.168.1.20
+  Worker     : KAMALESH, Windows, RTX 4050 (6141 MiB)        192.168.1.5:50052
+  Worker     : LAPTOP-J2ULDUCA, Windows, RTX 4050 (6141 MiB) 192.168.1.29:50052
+Network  Wi-Fi Krish_5g, 5 GHz, -49 to -54 dBm.
+Model    Llama 3.2 3B Instruct Q4_K_M (2.02 GB, 1925 MiB of weights).
+llama.cpp 0.7.0-dev (build 1, commit caa8191), CUDA + RPC.
+
+The 3B was chosen deliberately: its 1925 MiB of weights fit the controller's
+4096 MiB GPU alone, so a rebuild is possible after losing either worker. The
+8.54 GB Q8_0 cannot do this, and that limitation is unchanged.
+
+Initial placement (generation 3)
+  scheduler measured-free-vram, weights 2347,2191,3204, reserve 512 MiB/device
+    CPU_Mapped                       308 MiB
+    CUDA0 (ROG)                      950 MiB
+    RPC0[192.168.1.29:50052]         514 MiB
+    RPC0[192.168.1.5:50052]          454 MiB
+
+Request
+  "Write a very detailed 800-word essay on why collaboration matters in
+   engineering teams. Cover communication, trust, shared ownership, code
+   review, mentoring, incident response, and long-term maintainability.
+   Use concrete examples."
+  n_predict = 1024. Submitted 01:20:50.
+
+Physical failure
+  The operator pressed Ctrl+C in the ggml-rpc-server window on
+  LAPTOP-J2ULDUCA (192.168.1.29) roughly 35 seconds into generation, while the
+  request was in flight. The hyperpod-worker agent on that machine was left
+  running on purpose: an agent heartbeat proves the laptop is alive, not that
+  its accelerator is reachable, and those two states had to be separated.
+
+Recovery log (verbatim)
+  01:21:27 supervisor: llama-server (gen 3) exited: signal: aborted (core dumped)
+  01:21:27 infer attempt 1 failed and llama-server exited (a node died):
+           Post "http://127.0.0.1:9931/v1/chat/completions": EOF
+           -- rebuilding and re-running
+  01:21:30 pool: skipping 192.168.1.29:50052
+           (worker heartbeat ok, but its rpc-server is unreachable)
+  01:21:30 supervisor: launched llama-server (gen 4) over [192.168.1.5:50052];
+           scheduler=measured-free-vram weights=5155,3584 reserve=512MiB;
+           reclaimed from previous gen: local 950 MiB
+             + 192.168.1.29:50052 514 MiB + 192.168.1.5:50052 454 MiB
+  01:21:57 supervisor: pipeline ready (gen 4) after 27s
+           -> CPU_Mapped 308 MiB + CUDA0 896 MiB + RPC0[192.168.1.5:50052] 1022 MiB
+
+Recovered placement (generation 4)
+    CPU_Mapped                       308 MiB
+    CUDA0 (ROG)                      896 MiB
+    RPC0[192.168.1.5:50052]         1022 MiB
+  Still split across two machines, not collapsed to local-only.
+
+Outcome
+  The ORIGINAL HTTP request returned successfully. ok=true; 5,731 characters;
+  177.49 s elapsed; split=true. It was never resubmitted.
+  Answer begins: "Collaboration is the backbone of successful engineering
+  teams. It encompasses communication, trust, and shared..."
+
+Agent state after the failure
+  worker-LAPTOP-J2ULDUCA   healthy   last_seen 1.4 s   rpc=192.168.1.29:50052
+  worker-KAMALESH          healthy   last_seen 2.5 s   rpc=192.168.1.5:50052
+  The machine whose accelerator was killed is still registered and still
+  heartbeating. Only its RPC endpoint was excluded.
+
+--------------------------------------------------------------------------------
+What this run adds over phase6
+--------------------------------------------------------------------------------
+  Scheduler    Initial placement AND rebuild both came from measured-free-vram.
+               phase6's initial placement was llama.cpp-auto.
+  Reclaim      The rebuild reports the memory the dying generation still held
+               (950 + 514 + 454 MiB) and schedules against capacity rather than
+               the outgoing generation's leftovers. This is the first live
+               confirmation of that behaviour; it had been covered by unit test
+               only.
+  Rebuild time 27 s, against 33 s in phase6.
+  Response     5,731 characters, against 1,937 in phase6.
+
+--------------------------------------------------------------------------------
+Timing detail
+--------------------------------------------------------------------------------
+  The gap between the abort at 01:21:27 and the rebuild at 01:21:30 is the
+  deliberate wait described in the design: a failed request pauses before being
+  classified, so an ordinary request error is not mistaken for a dead node.
+
+--------------------------------------------------------------------------------
+Limitations of this run
+--------------------------------------------------------------------------------
+  Run once, in the form described. One failure, of one kind, on one pool.
+
+  No native llama.cpp baseline was repeated on this pool. The comparison
+  showing unmodified llama.cpp failing the request outright (curl exit 52,
+  HTTP 000, no response, no restart) is in phase7-native-benchmark.log and was
+  measured on the earlier ROG + TUF pool.
+
+  This is restart-and-retry recovery. The KV cache is not preserved and the
+  request is re-run from the beginning; tokens generated before the failure are
+  discarded.
+
+  A TCP probe of a worker's RPC port cannot test liveness while a model is
+  loaded. ggml-rpc-server accepts one client at a time, and llama-server
+  already holds it, so a probe is refused by a perfectly healthy worker. One
+  such probe was briefly misread as a failure earlier in this session.

@@ -84,7 +84,19 @@ type supervisor struct {
 	// model weights each device (local GPU, CPU, or RPC node) actually holds.
 	placement []devicePlacement
 	offloaded string // e.g. "29/29" layers offloaded to non-CPU devices
+
+	// readyGen is the last generation that reached ready. loadFailures counts
+	// consecutive generations that exited on their own before ever becoming
+	// ready (typically out of memory). After one, the next launch lets
+	// llama.cpp's --fit place layers, spilling to system RAM if needed.
+	readyGen     int
+	loadFailures int
+	fitMode      bool // true if the current generation was launched in fit mode
 }
+
+// maxLoadFailures stops automatic relaunching after this many consecutive
+// failed loads, so an impossible placement does not loop forever.
+const maxLoadFailures = 3
 
 // devicePlacement is one line of llama.cpp's "model buffer size" report.
 type devicePlacement struct {
@@ -283,7 +295,6 @@ func (s *supervisor) launchLocked(workers []string) error {
 
 	args := []string{
 		"-m", s.model,
-		"-ngl", s.ngl,
 		"--host", s.host,
 		"--port", s.port,
 		"-c", envDefault("HYPERPOD_CTX", "2048"),
@@ -291,11 +302,24 @@ func (s *supervisor) launchLocked(workers []string) error {
 		// ("<device> model buffer size = N MiB"). We parse that as ground truth.
 		"-lv", "4",
 	}
+	// Fit mode: the previous generation died while loading. llama.cpp's --fit
+	// (on by default) refuses to adjust anything the caller set explicitly,
+	// so -ngl and --tensor-split are left out and it may spill layers to RAM.
+	s.fitMode = s.loadFailures > 0
+	if !s.fitMode {
+		args = append(args, "-ngl", s.ngl)
+	}
 	if len(workers) > 0 {
 		args = append(args, "--rpc", strings.Join(workers, ","))
-		if plan.TensorSplit != "" {
+		if plan.TensorSplit != "" && !s.fitMode {
 			args = append(args, "--tensor-split", plan.TensorSplit)
 		}
+	}
+	if s.fitMode {
+		plan.Strategy = "llama.cpp-fit (after failed load)"
+		plan.TensorSplit = ""
+		plan.WeightsMiB = nil
+		log.Printf("supervisor: previous load failed %d time(s); launching in fit mode without -ngl/--tensor-split", s.loadFailures)
 	}
 
 	cmd := exec.Command(s.llamaServer, args...)
@@ -380,6 +404,8 @@ func (s *supervisor) launchLocked(workers []string) error {
 					if s.generation == gen && s.running {
 						s.ready = true
 						s.readyAfter = time.Since(s.startedAt)
+						s.readyGen = gen
+						s.loadFailures = 0
 					}
 					s.mu.Unlock()
 					info := s.info()
@@ -399,6 +425,12 @@ func (s *supervisor) launchLocked(workers []string) error {
 		err := cmd.Wait()
 		s.mu.Lock()
 		if s.generation == gen {
+			// s.running is still true only if nobody stopped it on purpose
+			// (stopLocked clears it first), so this was an unplanned exit.
+			if s.running && s.readyGen != gen {
+				s.loadFailures++
+				log.Printf("supervisor: llama-server (gen %d) exited before becoming ready (consecutive load failures: %d)", gen, s.loadFailures)
+			}
 			s.running = false
 			s.ready = false
 			log.Printf("supervisor: llama-server (gen %d) exited: %v", gen, err)
@@ -586,10 +618,16 @@ func (s *supervisor) monitorWorkers(healthyFn func() []string) {
 		s.mu.Lock()
 		running := s.running
 		hadWorkers := len(s.rpcWorkers) > 0
+		failures := s.loadFailures
 		s.mu.Unlock()
 
 		// Only act when a REMOTE-split pipeline has exited on its own.
 		if running || !hadWorkers {
+			continue
+		}
+		if failures >= maxLoadFailures {
+			// Even fit mode could not load it on the survivors. Stop looping;
+			// the next /infer still tries (bounded by its own attempt limit).
 			continue
 		}
 
