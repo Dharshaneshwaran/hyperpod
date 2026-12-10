@@ -3,12 +3,12 @@
 </p>
 
 <p align="center">
-  <a href="https://origintech.live/products/hyperpod" target="_blank"><img src="https://origintech.live/badge.svg" alt="HyperPod — featured on Origin Tech" width="200" height="44"></a>
+  <b>Built with Llama</b> · Meta open-weight models on hardware you already own.
 </p>
 
-# HyperPod
-
-> **Built with Llama** · Meta open-weight models on hardware you already own.
+<p align="center">
+  <a href="https://origintech.live/products/hyperpod" target="_blank"><img src="https://origintech.live/badge.svg" alt="HyperPod — featured on Origin Tech" width="200" height="44"></a>
+</p>
 
 HyperPod is a local inference controller that discovers consumer laptops on the
 same trusted network, measures their available GPU memory, distributes a Meta
