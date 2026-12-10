@@ -279,3 +279,8 @@ HyperPod's own source code is licensed under the Apache License 2.0. See
 Meta's own terms. Llama 3.1 and Llama 3.2 are licensed under their respective
 Community License Agreements; llama.cpp is MIT. Source links and acceptable-use
 policies are in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+## Acknowledgements
+
+Special thanks to [Krishneshwaran](https://github.com/Krishneshwaran) for the
+idea behind HyperPod and for giving permission to build it.
