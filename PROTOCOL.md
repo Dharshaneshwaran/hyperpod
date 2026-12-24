@@ -133,6 +133,10 @@ llama.cpp logs:
 Weight order is RPC workers first, then the local GPU. Each measured weight is
 `free_vram_mib - 512`. If a required measurement is unavailable, no custom
 weights are supplied and the strategy reports a `llama.cpp-auto (...)` reason.
+When the model fits on fewer laptops than the pool holds, only those laptops
+are used. The strategy then reads `local-only (...)` when no remote worker is
+needed, or `measured-free-vram (fewest laptops: N of M)` when some are left out,
+and `rpc_workers` lists the laptops actually used.
 
 ### `POST /infer`
 

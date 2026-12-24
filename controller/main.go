@@ -488,7 +488,7 @@ func main() {
 	// Supervisor (Path A) mode: active only if llama-server + model are configured.
 	if sup, ok := newSupervisor(); ok {
 		s.sup = sup
-		sup.planner = s.planSplit
+		sup.planner = s.planSplitFor
 		log.Printf("supervisor mode ENABLED (llama-server=%s model=%s)", sup.llamaServer, sup.model)
 
 		// The pool used for every (re)build: auto-discovered workers plus any

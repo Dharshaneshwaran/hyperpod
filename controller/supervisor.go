@@ -57,7 +57,7 @@ type supervisor struct {
 
 	// rpcWorkers is the ordered list of ggml-rpc-server endpoints in the current split.
 	rpcWorkers []string
-	planner    func([]string, heldVRAM) splitPlan
+	planner    func([]string, heldVRAM, uint64) splitPlan
 
 	// Scheduler decision used for the current generation.
 	schedulerStrategy string
@@ -289,9 +289,14 @@ func (s *supervisor) launchLocked(workers []string) error {
 
 	plan := splitPlan{Workers: append([]string(nil), workers...), Strategy: "llama.cpp-auto"}
 	if s.planner != nil {
-		plan = s.planner(workers, held)
+		// The model size lets the planner use only as many laptops as the
+		// model needs. Unknown (zero) means every laptop is used.
+		modelMiB, _ := modelSizeMiB(s.model)
+		plan = s.planner(workers, held, modelMiB)
 	}
-	workers = plan.Workers
+	// After a failed load the retry gets the whole pool back (see
+	// workersForLaunch), so --fit can place layers on any laptop.
+	workers = workersForLaunch(plan, s.loadFailures)
 
 	args := []string{
 		"-m", s.model,

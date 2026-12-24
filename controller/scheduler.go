@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"sort"
 	"strconv"
@@ -19,9 +20,131 @@ type splitPlan struct {
 	Strategy    string
 	WeightsMiB  []uint64 // RPC workers first, local GPU last (llama.cpp order)
 	ReserveMiB  uint64
+	// Pool is every endpoint the planner was offered, sorted, before it chose
+	// the fewest that fit. Workers is the subset actually used. They are equal
+	// unless fewest-laptops selection dropped some.
+	Pool []string
 }
 
-// planSplit assigns weights in proportion to measured usable VRAM.
+// modelSizeMiB is the model file's size in MiB, rounded up. It is a variable
+// so scheduler tests can supply a size without a multi-gigabyte file.
+var modelSizeMiB = func(path string) (uint64, bool) {
+	if path == "" {
+		return 0, false
+	}
+	fi, err := os.Stat(path)
+	if err != nil || fi.Size() <= 0 {
+		return 0, false
+	}
+	const mib = 1 << 20
+	return uint64((fi.Size() + mib - 1) / mib), true
+}
+
+// deviceCap is one remote laptop's usable video memory.
+type deviceCap struct {
+	Endpoint  string
+	UsableMiB uint64
+}
+
+// pickFewest returns the fewest remote laptops whose usable VRAM, added to the
+// controller's own GPU, reaches need. The controller's GPU is always used, so
+// an empty result means the model fits on this laptop alone. ok is false when
+// even every laptop together falls short.
+//
+// Laptops are taken largest first, with the endpoint name breaking ties, so
+// the same measurements always give the same choice. This is the rule that
+// prima.cpp uses for device selection: every extra laptop adds a network hop
+// to each token, so a model that fits on fewer should use fewer.
+func pickFewest(local uint64, workers []deviceCap, need uint64) (chosen []string, ok bool) {
+	if local >= need {
+		return nil, true
+	}
+	ordered := append([]deviceCap(nil), workers...)
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].UsableMiB != ordered[j].UsableMiB {
+			return ordered[i].UsableMiB > ordered[j].UsableMiB
+		}
+		return ordered[i].Endpoint < ordered[j].Endpoint
+	})
+	total := local
+	for _, w := range ordered {
+		if w.UsableMiB == 0 {
+			continue
+		}
+		chosen = append(chosen, w.Endpoint)
+		total += w.UsableMiB
+		if total >= need {
+			sort.Strings(chosen)
+			return chosen, true
+		}
+	}
+	return nil, false
+}
+
+// fewestLaptops narrows pool to the fewest laptops that hold the model, using
+// the same 1.15 headroom as the model catalogue's "fits" verdict. It returns
+// the pool unchanged, with an empty note, whenever it cannot decide honestly:
+// model size unknown, the controller's GPU unmeasured, a needed laptop
+// unmeasured, or the model too large for the whole pool.
+func (s *server) fewestLaptops(pool []string, held heldVRAM, modelMiB uint64) ([]string, string) {
+	if modelMiB == 0 || len(pool) == 0 {
+		return pool, ""
+	}
+	need := uint64(float64(modelMiB) * fitHeadroom)
+
+	localFree, ok := localVRAMFree()
+	if !ok {
+		return pool, ""
+	}
+	localTotal, haveLocalTotal := localVRAMTotal()
+	local := usableVRAM(reclaimable(localFree, held.LocalMiB, localTotal, haveLocalTotal), vramReserveMiB)
+	if local >= need {
+		return nil, fmt.Sprintf("model needs %d MiB, this laptop has %d MiB usable", need, local)
+	}
+
+	caps := make([]deviceCap, 0, len(pool))
+	for _, endpoint := range pool {
+		free, ok := s.reg.measuredVRAMFree(endpoint)
+		if !ok {
+			return pool, ""
+		}
+		total, haveTotal := s.reg.measuredVRAMTotal(endpoint)
+		caps = append(caps, deviceCap{
+			Endpoint:  endpoint,
+			UsableMiB: usableVRAM(reclaimable(free, held.heldOn(endpoint), total, haveTotal), vramReserveMiB),
+		})
+	}
+	chosen, ok := pickFewest(local, caps, need)
+	if !ok || len(chosen) == len(pool) {
+		return pool, ""
+	}
+	return chosen, fmt.Sprintf("fewest laptops: %d of %d", len(chosen)+1, len(pool)+1)
+}
+
+// workersForLaunch is the RPC pool to start llama-server with. After a load
+// failed, fewest-laptops pruning is dropped so the retry can spread layers over
+// every laptop instead of repeating the plan that did not fit.
+func workersForLaunch(plan splitPlan, loadFailures int) []string {
+	if loadFailures > 0 && len(plan.Pool) > 0 {
+		return plan.Pool
+	}
+	return plan.Workers
+}
+
+// planSplit assigns weights in proportion to measured usable VRAM, using every
+// endpoint offered. See planSplitFor for the version that also drops laptops
+// the model does not need.
+func (s *server) planSplit(endpoints []string, held heldVRAM) splitPlan {
+	return s.planSplitFor(endpoints, held, 0)
+}
+
+// planSplitFor assigns weights in proportion to measured usable VRAM.
+//
+// modelMiB is the model file's size. When it is known and the model fits on
+// fewer laptops than the pool holds, only that many are used, because each
+// extra laptop adds a network hop to every token (3B on two laptops decoded at
+// 11.79 tok/s, on three at 3.62, on one at 75.5). Zero means unknown, and then
+// every endpoint is used.
 //
 // It never derives capacity from a GPU name. If any selected worker or the
 // controller's local GPU lacks a measured free-VRAM value, TensorSplit is left
@@ -32,11 +155,19 @@ type splitPlan struct {
 // and will be free by the time the new one loads. Scheduling without it made
 // the split depend on how far the previous teardown had progressed. See
 // reclaim.go for the measurements that showed this.
-func (s *server) planSplit(endpoints []string, held heldVRAM) splitPlan {
-	workers := append([]string(nil), endpoints...)
-	sort.Strings(workers)
-	if len(workers) == 0 {
-		return splitPlan{Workers: workers, Strategy: "local-only", ReserveMiB: vramReserveMiB}
+func (s *server) planSplitFor(endpoints []string, held heldVRAM, modelMiB uint64) splitPlan {
+	pool := append([]string(nil), endpoints...)
+	sort.Strings(pool)
+	if len(pool) == 0 {
+		return splitPlan{Workers: pool, Pool: pool, Strategy: "local-only", ReserveMiB: vramReserveMiB}
+	}
+
+	workers, note := s.fewestLaptops(pool, held, modelMiB)
+	if len(workers) == 0 && note != "" {
+		return splitPlan{
+			Workers: []string{}, Pool: pool, ReserveMiB: vramReserveMiB,
+			Strategy: "local-only (" + note + ")",
+		}
 	}
 
 	weights := make([]uint64, 0, len(workers)+1)
@@ -44,7 +175,7 @@ func (s *server) planSplit(endpoints []string, held heldVRAM) splitPlan {
 		free, ok := s.reg.measuredVRAMFree(endpoint)
 		if !ok {
 			return splitPlan{
-				Workers: workers, Strategy: "llama.cpp-auto (remote free VRAM unavailable)", ReserveMiB: vramReserveMiB,
+				Workers: workers, Pool: pool, Strategy: "llama.cpp-auto (remote free VRAM unavailable)", ReserveMiB: vramReserveMiB,
 			}
 		}
 		total, haveTotal := s.reg.measuredVRAMTotal(endpoint)
@@ -52,7 +183,7 @@ func (s *server) planSplit(endpoints []string, held heldVRAM) splitPlan {
 		usable := usableVRAM(effective, vramReserveMiB)
 		if usable == 0 {
 			return splitPlan{
-				Workers: workers, Strategy: "llama.cpp-auto (remote usable VRAM is zero)", ReserveMiB: vramReserveMiB,
+				Workers: workers, Pool: pool, Strategy: "llama.cpp-auto (remote usable VRAM is zero)", ReserveMiB: vramReserveMiB,
 			}
 		}
 		weights = append(weights, usable)
@@ -61,7 +192,7 @@ func (s *server) planSplit(endpoints []string, held heldVRAM) splitPlan {
 	localFree, ok := localVRAMFree()
 	if !ok {
 		return splitPlan{
-			Workers: workers, Strategy: "llama.cpp-auto (local free VRAM unavailable)", ReserveMiB: vramReserveMiB,
+			Workers: workers, Pool: pool, Strategy: "llama.cpp-auto (local free VRAM unavailable)", ReserveMiB: vramReserveMiB,
 		}
 	}
 	localTotal, haveLocalTotal := localVRAMTotal()
@@ -69,7 +200,7 @@ func (s *server) planSplit(endpoints []string, held heldVRAM) splitPlan {
 	localUsable := usableVRAM(localEffective, vramReserveMiB)
 	if localUsable == 0 {
 		return splitPlan{
-			Workers: workers, Strategy: "llama.cpp-auto (local usable VRAM is zero)", ReserveMiB: vramReserveMiB,
+			Workers: workers, Pool: pool, Strategy: "llama.cpp-auto (local usable VRAM is zero)", ReserveMiB: vramReserveMiB,
 		}
 	}
 	weights = append(weights, localUsable)
@@ -78,9 +209,13 @@ func (s *server) planSplit(endpoints []string, held heldVRAM) splitPlan {
 	for i, weight := range weights {
 		parts[i] = strconv.FormatUint(weight, 10)
 	}
+	strategy := "measured-free-vram"
+	if note != "" {
+		strategy += " (" + note + ")"
+	}
 	return splitPlan{
-		Workers: workers, TensorSplit: strings.Join(parts, ","),
-		Strategy: "measured-free-vram", WeightsMiB: weights, ReserveMiB: vramReserveMiB,
+		Workers: workers, Pool: pool, TensorSplit: strings.Join(parts, ","),
+		Strategy: strategy, WeightsMiB: weights, ReserveMiB: vramReserveMiB,
 	}
 }
 

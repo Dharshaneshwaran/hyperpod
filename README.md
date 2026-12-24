@@ -138,6 +138,9 @@ The playground reports which devices served each answer:
 - Preserves unavailable measurements as JSON `null`; it never invents capacity.
 - Calculates deterministic tensor weights from measured free VRAM minus a
   512 MiB runtime reserve per device.
+- Uses only as many laptops as the model needs. If the model file fits on this
+  laptop's measured free VRAM with 15% headroom, no remote worker is used.
+  This is unit-tested but has not been measured on hardware.
 - Falls back explicitly to llama.cpp's own device probing when measurements are
   unavailable.
 - Launches and supervises a llama.cpp server over healthy RPC endpoints.

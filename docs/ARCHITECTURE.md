@@ -61,7 +61,15 @@ flowchart TB
    `--tensor-split`.
 8. If a required free-memory value is unavailable, HyperPod omits custom
    weights and records `llama.cpp-auto`; it does not invent capacity.
-9. llama.cpp loads model layers and reports actual per-device buffer sizes.
+9. Before weighing, the scheduler picks the fewest laptops that hold the model.
+   It needs the model file size times 1.15 (the catalogue's "fits" headroom).
+   The controller's own GPU is counted first. If it covers that, no remote
+   worker is used and the strategy reads `local-only (...)`. Otherwise workers
+   are added largest first until the total covers it, and the strategy reads
+   `measured-free-vram (fewest laptops: N of M)`. If the model size is unknown,
+   a needed laptop is unmeasured, or the whole pool is too small, every laptop
+   is used as before. After a failed load the retry gets the whole pool back.
+10. llama.cpp loads model layers and reports actual per-device buffer sizes.
 10. HyperPod parses those lines and exposes requested weights and actual
     placement separately through `GET /pipeline`.
 
