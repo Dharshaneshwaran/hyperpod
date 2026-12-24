@@ -1,0 +1,82 @@
+[
+    {
+        "model":  "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
+        "ngl":  18,
+        "ctx":  4096,
+        "ubatch":  512,
+        "weights_mib":  2539.7,
+        "kv_mib":  272.0,
+        "compute_mib":  258.5,
+        "driver_delta_mib":  3148
+    },
+    {
+        "model":  "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
+        "ngl":  21,
+        "ctx":  1024,
+        "ubatch":  256,
+        "weights_mib":  2906.3,
+        "kv_mib":  80.0,
+        "compute_mib":  129.2,
+        "driver_delta_mib":  3194
+    },
+    {
+        "model":  "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
+        "ngl":  12,
+        "ctx":  8192,
+        "ubatch":  128,
+        "weights_mib":  1806.6,
+        "kv_mib":  352.0,
+        "compute_mib":  69.9,
+        "driver_delta_mib":  2306
+    },
+    {
+        "model":  "Meta-Llama-3.1-8B-Instruct-Q8_0.gguf",
+        "ngl":  12,
+        "ctx":  2048,
+        "ubatch":  256,
+        "weights_mib":  2963.7,
+        "kv_mib":  88.0,
+        "compute_mib":  129.2,
+        "driver_delta_mib":  3258
+    },
+    {
+        "model":  "Meta-Llama-3.1-8B-Instruct-Q8_0.gguf",
+        "ngl":  14,
+        "ctx":  1024,
+        "ubatch":  512,
+        "weights_mib":  3405.7,
+        "kv_mib":  52.0,
+        "compute_mib":  258.5,
+        "driver_delta_mib":  3622
+    },
+    {
+        "model":  "Meta-Llama-3.1-8B-Instruct-Q8_0.gguf",
+        "ngl":  8,
+        "ctx":  4096,
+        "ubatch":  256,
+        "weights_mib":  2079.6,
+        "kv_mib":  112.0,
+        "compute_mib":  133.2,
+        "driver_delta_mib":  2402
+    },
+    {
+        "model":  "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+        "ngl":  20,
+        "ctx":  4096,
+        "ubatch":  512,
+        "weights_mib":  1404.3,
+        "kv_mib":  304.0,
+        "compute_mib":  280.5,
+        "driver_delta_mib":  2068
+    },
+    {
+        "model":  "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+        "ngl":  9,
+        "ctx":  2048,
+        "ubatch":  256,
+        "weights_mib":  484.1,
+        "kv_mib":  32.0,
+        "compute_mib":  127.2,
+        "driver_delta_mib":  722
+    }
+]
