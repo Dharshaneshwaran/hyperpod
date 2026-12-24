@@ -283,8 +283,10 @@ Full method and per-run values: [`../BENCHMARKS.md`](../BENCHMARKS.md).
 
 - Trusted local network only; RPC and controller traffic are not authenticated
   or encrypted.
-- Recovery restarts inference and retries the request. It does not resume the KV
-  cache or continue from the exact generated token.
+- Recovery rebuilds the pipeline and does not keep the KV cache. The recorded
+  recovery runs re-ran the request from the start. The controller can now keep
+  the generated text and continue from it, but that path is unit-tested only and
+  has not been run against a real node failure.
 - Wi-Fi model splitting is slower than one local GPU when the model already fits.
 - The measured scheduler currently uses usable VRAM, not compute throughput or
   network bandwidth.

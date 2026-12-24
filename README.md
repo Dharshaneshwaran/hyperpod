@@ -251,12 +251,20 @@ See [`PROTOCOL.md`](PROTOCOL.md) for schemas.
 - **Not a speed-up system.** The measured 3B split was about 6.5 tok/s versus
   roughly 70 tok/s on the ROG alone. Wi-Fi communication dominates. Pooling is
   useful for capacity and recovery, not acceleration on this network.
-- **Recovery is restart + retry, not token checkpointing.** The underlying
-  llama-server aborts when an RPC peer dies. HyperPod launches a new topology.
+- **Recovery rebuilds the pipeline; it does not keep the KV cache.** The
+  underlying llama-server aborts when an RPC peer dies, so HyperPod launches a
+  new topology. The controller keeps the text generated so far and, after the
+  rebuild, sends it back as a partial assistant message. The model reads the
+  prompt and that text again and continues. None of the recorded recovery runs
+  in [`test/`](test/) used this path. It has unit tests
+  (`controller/resume_test.go`) but has not been run against a real node
+  failure.
 - **Two-node 8B is capacity-only.** The 8B Q4 model does not fit wholly in the
   ROG's VRAM, so losing the TUF cannot currently preserve that placement.
-- **Same-request recovery restarts inference.** Physical M4 and TUF failures are
-  verified, but HyperPod does not preserve already generated tokens or KV cache.
+- **Verified same-request recovery re-ran the request from the start.** The
+  physical M4 and TUF failures were verified that way. The newer resume path
+  keeps generated text but not the KV cache or sampling state, so a continued
+  answer is not guaranteed to match an uninterrupted one.
 - **Scheduler scope:** weights use measured usable VRAM. Compute throughput and
   network bandwidth are displayed/researched but are not yet scheduler inputs.
 - **Discovery is one local broadcast domain.** Routed networks require manual

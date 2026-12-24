@@ -127,8 +127,13 @@ Reload:    33 seconds
 Request:   same HTTP request returned 1,937 characters in 75.68 seconds total
 ```
 
-This is process restart and request retry. HyperPod does not preserve the failed
-KV cache or already generated tokens.
+This measured run was a process restart and request retry. HyperPod never
+preserves the failed pipeline's KV cache. Since this run, the controller also
+keeps the text generated before the failure and resends it as a partial
+assistant message, so the rebuilt pipeline reads the prompt and that text again
+and continues the answer (`controller/resume.go`). That path has unit tests but
+has not been measured on hardware, and the continued answer is not guaranteed
+to match an uninterrupted one.
 
 ## Trust boundaries
 
