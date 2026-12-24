@@ -248,9 +248,11 @@ See [`PROTOCOL.md`](PROTOCOL.md) for schemas.
 - **Trusted LAN only.** Upstream llama.cpp describes RPC as fragile and insecure.
   HyperPod currently adds no authentication or encryption. Never expose its RPC
   ports to the public Internet.
-- **Not a speed-up system.** The measured 3B split was about 6.5 tok/s versus
-  roughly 70 tok/s on the ROG alone. Wi-Fi communication dominates. Pooling is
-  useful for capacity and recovery, not acceleration on this network.
+- **Not a speed-up system.** The measured 3B split across two laptops decoded
+  at 11.79 tok/s versus 75.54 tok/s on the ROG alone
+  ([`BENCHMARKS.md`](BENCHMARKS.md)), and a third laptop made it slower still
+  (3.62 tok/s). Wi-Fi communication dominates. Pooling is useful for capacity
+  and recovery, not acceleration on this network.
 - **Recovery rebuilds the pipeline; it does not keep the KV cache.** The
   underlying llama-server aborts when an RPC peer dies, so HyperPod launches a
   new topology. The controller keeps the text generated so far and, after the
