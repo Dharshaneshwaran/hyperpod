@@ -14,6 +14,7 @@
 //   HYPERPOD_WORKER_BIND      default "0.0.0.0:9100"   (where /run listens)
 //   HYPERPOD_WORKER_ADVERTISE default "http://127.0.0.1:9100" (told to controller)
 //   HYPERPOD_CONTROLLER       default "http://127.0.0.1:8080"
+//   HYPERPOD_API_TOKEN        optional; sent as a Bearer token to the controller
 //   HYPERPOD_LLAMA_CLI        path to llama-cli binary (required)
 mod localaddr;
 mod telemetry;
@@ -86,10 +87,45 @@ struct Config {
     llama_cli: String,
     model: String,
     ngl: String,
+    /// Bearer token for the controller's API, from HYPERPOD_API_TOKEN. None
+    /// when unset, which matches a controller that has no token configured.
+    api_token: Option<String>,
 }
 
 fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
+}
+
+/// The token to send, or None when the variable is unset or blank.
+fn api_token_from(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
+/// Add `Authorization: Bearer <token>` when a token is configured.
+fn authorized(req: ureq::Request, token: &Option<String>) -> ureq::Request {
+    match token {
+        Some(t) => req.set("Authorization", &format!("Bearer {t}")),
+        None => req,
+    }
+}
+
+/// One line explaining a failed call to the controller. A 401 gets its own
+/// message, because retrying never fixes a wrong or missing token.
+fn describe_controller_error(err: &ureq::Error, token: &Option<String>) -> String {
+    match err {
+        ureq::Error::Status(401, _) if token.is_some() => {
+            "controller rejected the API token (check HYPERPOD_API_TOKEN matches the controller's)"
+                .to_string()
+        }
+        ureq::Error::Status(401, _) => {
+            "controller requires an API token (set HYPERPOD_API_TOKEN to the controller's value)"
+                .to_string()
+        }
+        other => other.to_string(),
+    }
 }
 
 fn load_config() -> Result<Config, String> {
@@ -142,6 +178,7 @@ fn load_config() -> Result<Config, String> {
         llama_cli,
         model,
         ngl: env_or("HYPERPOD_NGL", "99"),
+        api_token: api_token_from(std::env::var("HYPERPOD_API_TOKEN").ok().as_deref()),
     })
 }
 
@@ -221,13 +258,16 @@ fn register(cfg: &Config, shared: &SharedTelemetry, controller: &SharedControlle
             os: detect_os(),
             telemetry,
         };
-        match ureq::post(&format!("{base}/register")).send_json(&req) {
+        match authorized(ureq::post(&format!("{base}/register")), &cfg.api_token).send_json(&req) {
             Ok(_) => {
                 println!("[worker] registered with controller at {base}");
                 return;
             }
             Err(e) => {
-                eprintln!("[worker] register failed ({e}); retrying in 2s");
+                eprintln!(
+                    "[worker] register failed ({}); retrying in 2s",
+                    describe_controller_error(&e, &cfg.api_token)
+                );
                 thread::sleep(Duration::from_secs(2));
             }
         }
@@ -242,10 +282,13 @@ fn start_heartbeat(cfg: Config, shared: SharedTelemetry, controller: SharedContr
             worker_id: cfg.worker_id.clone(),
             telemetry: telemetry_snapshot(&shared),
         };
-        match ureq::post(&format!("{base}/heartbeat")).send_json(&req) {
+        match authorized(ureq::post(&format!("{base}/heartbeat")), &cfg.api_token).send_json(&req) {
             Ok(_) => {}
             Err(e) => {
-                eprintln!("[worker] heartbeat failed ({e}); re-registering");
+                eprintln!(
+                    "[worker] heartbeat failed ({}); re-registering",
+                    describe_controller_error(&e, &cfg.api_token)
+                );
                 register(&cfg, &shared, &controller);
             }
         }
@@ -482,4 +525,92 @@ fn json_response(resp: &RunResp) -> tiny_http::Response<std::io::Cursor<Vec<u8>>
     let header =
         tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).unwrap();
     tiny_http::Response::from_data(body).with_header(header)
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::*;
+
+    #[test]
+    fn token_is_trimmed_and_blank_means_none() {
+        assert_eq!(api_token_from(Some("  abc  ")), Some("abc".to_string()));
+        assert_eq!(api_token_from(Some("")), None);
+        assert_eq!(api_token_from(Some("   ")), None);
+        assert_eq!(api_token_from(None), None);
+    }
+
+    #[test]
+    fn authorized_sets_the_bearer_header_only_when_a_token_exists() {
+        let with = authorized(ureq::post("http://127.0.0.1:1/x"), &Some("tok".to_string()));
+        assert_eq!(with.header("Authorization"), Some("Bearer tok"));
+        let without = authorized(ureq::post("http://127.0.0.1:1/x"), &None);
+        assert_eq!(without.header("Authorization"), None);
+    }
+
+    #[test]
+    fn a_401_gets_a_specific_message_in_each_case() {
+        let rejected =
+            || ureq::Error::Status(401, ureq::Response::new(401, "Unauthorized", "").unwrap());
+        let wrong = describe_controller_error(&rejected(), &Some("tok".to_string()));
+        assert!(wrong.contains("rejected the API token"), "{wrong}");
+        let missing = describe_controller_error(&rejected(), &None);
+        assert!(missing.contains("requires an API token"), "{missing}");
+        // Neither message may contain the token itself.
+        assert!(!wrong.contains("tok "), "{wrong}");
+    }
+
+    #[test]
+    fn other_errors_keep_their_own_text() {
+        let err = ureq::Error::Status(500, ureq::Response::new(500, "Server Error", "").unwrap());
+        let text = describe_controller_error(&err, &Some("tok".to_string()));
+        assert!(text.contains("500"), "{text}");
+    }
+
+    /// The header must reach the server on the wire, not just be set on a
+    /// request object. A real local server records what it receives.
+    #[test]
+    fn the_token_is_sent_on_a_real_request() {
+        let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
+        let port = server.server_addr().to_ip().expect("ip").port();
+        let handle = thread::spawn(move || {
+            let request = server.recv().expect("request");
+            let seen = request
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv("Authorization"))
+                .map(|h| h.value.as_str().to_string());
+            let _ = request.respond(tiny_http::Response::from_string("{}"));
+            seen
+        });
+
+        let url = format!("http://127.0.0.1:{port}/heartbeat");
+        let body = serde_json::json!({ "worker_id": "w" });
+        authorized(ureq::post(&url), &Some("tok-123".to_string()))
+            .send_json(&body)
+            .expect("request succeeds");
+
+        assert_eq!(handle.join().unwrap(), Some("Bearer tok-123".to_string()));
+    }
+
+    #[test]
+    fn no_header_is_sent_without_a_token() {
+        let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
+        let port = server.server_addr().to_ip().expect("ip").port();
+        let handle = thread::spawn(move || {
+            let request = server.recv().expect("request");
+            let seen = request
+                .headers()
+                .iter()
+                .any(|h| h.field.equiv("Authorization"));
+            let _ = request.respond(tiny_http::Response::from_string("{}"));
+            seen
+        });
+
+        let url = format!("http://127.0.0.1:{port}/heartbeat");
+        authorized(ureq::post(&url), &None)
+            .send_json(&serde_json::json!({}))
+            .expect("request succeeds");
+
+        assert!(!handle.join().unwrap());
+    }
 }
