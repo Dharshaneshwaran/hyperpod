@@ -38,6 +38,37 @@ commands. Auto-discovery means workers appear in the dashboard automatically.
    netsh advfirewall firewall add rule name="HyperPod Worker 9100" dir=in action=allow protocol=TCP localport=9100
    ```
 
+## Optional: require an API token
+
+The controller API is open by default. To require a token, choose a secret and
+give the same value to the controller and to every worker, **before** starting
+them. The dashboard then asks for it in the browser.
+
+- **Controller (Linux):** export it, then run the launcher. The launcher passes
+  its environment on to the controller.
+  ```
+  export HYPERPOD_API_TOKEN='choose-a-long-random-value'
+  bash launchers/start-controller.sh
+  ```
+- **Worker (Linux):** same variable, in the shell that runs the launcher.
+  ```
+  export HYPERPOD_API_TOKEN='choose-a-long-random-value'
+  CONTROLLER_IP=192.168.1.20 bash launchers/start-worker.sh
+  ```
+- **Worker (Windows):** add a line to the CONFIG block of `start-worker.bat`,
+  next to the other `set` lines, or set it as a user environment variable:
+  ```
+  set "HYPERPOD_API_TOKEN=choose-a-long-random-value"
+  ```
+
+A worker with a missing or wrong token prints, for example, `controller
+requires an API token` or `controller rejected the API token` and keeps
+retrying. A controller with no token set logs a warning that the API is open.
+
+The token covers the controller's HTTP API only. Discovery (UDP 50999) and the
+RPC port (50052) are not authenticated, and the token is sent unencrypted. See
+[`PROTOCOL.md`](../PROTOCOL.md#authentication).
+
 ## The demo flow
 1. Run controller + dashboard on the ROG.
 2. Double-click the launcher on each pool laptop -> they appear as cards.

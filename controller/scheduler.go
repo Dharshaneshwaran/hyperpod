@@ -81,16 +81,17 @@ func pickFewest(local uint64, workers []deviceCap, need uint64) (chosen []string
 	return nil, false
 }
 
-// fewestLaptops narrows pool to the fewest laptops that hold the model, using
-// the same 1.15 headroom as the model catalogue's "fits" verdict. It returns
+// fewestLaptops narrows pool to the fewest laptops that hold the model.
+// needMiB is the memory the model needs when loaded whole (see modelNeedMiB:
+// weights, KV cache at the configured context, compute buffers). It returns
 // the pool unchanged, with an empty note, whenever it cannot decide honestly:
-// model size unknown, the controller's GPU unmeasured, a needed laptop
+// the need unknown, the controller's GPU unmeasured, a needed laptop
 // unmeasured, or the model too large for the whole pool.
-func (s *server) fewestLaptops(pool []string, held heldVRAM, modelMiB uint64) ([]string, string) {
-	if modelMiB == 0 || len(pool) == 0 {
+func (s *server) fewestLaptops(pool []string, held heldVRAM, needMiB uint64) ([]string, string) {
+	if needMiB == 0 || len(pool) == 0 {
 		return pool, ""
 	}
-	need := uint64(float64(modelMiB) * fitHeadroom)
+	need := needMiB
 
 	localFree, ok := localVRAMFree()
 	if !ok {
@@ -140,8 +141,8 @@ func (s *server) planSplit(endpoints []string, held heldVRAM) splitPlan {
 
 // planSplitFor assigns weights in proportion to measured usable VRAM.
 //
-// modelMiB is the model file's size. When it is known and the model fits on
-// fewer laptops than the pool holds, only that many are used, because each
+// needMiB is what the model needs when loaded whole. When it is known and the
+// model fits on fewer laptops than the pool holds, only that many are used, because each
 // extra laptop adds a network hop to every token (3B on two laptops decoded at
 // 11.79 tok/s, on three at 3.62, on one at 75.5). Zero means unknown, and then
 // every endpoint is used.
@@ -155,14 +156,14 @@ func (s *server) planSplit(endpoints []string, held heldVRAM) splitPlan {
 // and will be free by the time the new one loads. Scheduling without it made
 // the split depend on how far the previous teardown had progressed. See
 // reclaim.go for the measurements that showed this.
-func (s *server) planSplitFor(endpoints []string, held heldVRAM, modelMiB uint64) splitPlan {
+func (s *server) planSplitFor(endpoints []string, held heldVRAM, needMiB uint64) splitPlan {
 	pool := append([]string(nil), endpoints...)
 	sort.Strings(pool)
 	if len(pool) == 0 {
 		return splitPlan{Workers: pool, Pool: pool, Strategy: "local-only", ReserveMiB: vramReserveMiB}
 	}
 
-	workers, note := s.fewestLaptops(pool, held, modelMiB)
+	workers, note := s.fewestLaptops(pool, held, needMiB)
 	if len(workers) == 0 && note != "" {
 		return splitPlan{
 			Workers: []string{}, Pool: pool, ReserveMiB: vramReserveMiB,

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -27,6 +29,10 @@ func fewestFixture(t *testing.T, modelMiB uint64) *server {
 }
 
 var fewestPool = []string{"10.0.0.2:50052", "10.0.0.1:50052"}
+
+// need is what a model of this file size needs under the 1.15 headroom, which
+// is the floor modelNeedMiB applies. The planner now takes the need directly.
+func need(fileMiB uint64) uint64 { return uint64(float64(fileMiB) * fitHeadroom) }
 
 func TestPickFewest(t *testing.T) {
 	workers := []deviceCap{
@@ -67,7 +73,7 @@ func TestPickFewestSkipsLaptopsWithNoUsableMemory(t *testing.T) {
 // decoded at 75.6 tok/s, two at 11.79, three at 3.62.
 func TestPlanSplitUsesOnlyThisLaptopWhenTheModelFits(t *testing.T) {
 	s := fewestFixture(t, 1925)
-	plan := s.planSplitFor(fewestPool, heldVRAM{}, 1925)
+	plan := s.planSplitFor(fewestPool, heldVRAM{}, need(1925))
 
 	if len(plan.Workers) != 0 || plan.TensorSplit != "" {
 		t.Fatalf("expected no workers and no split, got %+v", plan)
@@ -84,7 +90,7 @@ func TestPlanSplitUsesOnlyThisLaptopWhenTheModelFits(t *testing.T) {
 // the larger worker, so the smaller worker is left out.
 func TestPlanSplitDropsTheLaptopTheModelDoesNotNeed(t *testing.T) {
 	s := fewestFixture(t, 4700)
-	plan := s.planSplitFor(fewestPool, heldVRAM{}, 4700)
+	plan := s.planSplitFor(fewestPool, heldVRAM{}, need(4700))
 
 	if want := []string{"10.0.0.1:50052"}; !reflect.DeepEqual(plan.Workers, want) {
 		t.Fatalf("workers = %v, want %v", plan.Workers, want)
@@ -102,7 +108,7 @@ func TestPlanSplitDropsTheLaptopTheModelDoesNotNeed(t *testing.T) {
 
 func TestPlanSplitKeepsEveryLaptopWhenTheModelNeedsThemAll(t *testing.T) {
 	s := fewestFixture(t, 9000) // 10350 MiB with headroom; 3204+5632 is not enough
-	plan := s.planSplitFor(fewestPool, heldVRAM{}, 9000)
+	plan := s.planSplitFor(fewestPool, heldVRAM{}, need(9000))
 
 	if want := []string{"10.0.0.1:50052", "10.0.0.2:50052"}; !reflect.DeepEqual(plan.Workers, want) {
 		t.Fatalf("workers = %v, want %v", plan.Workers, want)
@@ -117,7 +123,7 @@ func TestPlanSplitKeepsEveryLaptopWhenTheModelNeedsThemAll(t *testing.T) {
 
 func TestPlanSplitDoesNotPruneWhenTheModelIsTooLargeForThePool(t *testing.T) {
 	s := fewestFixture(t, 20000)
-	plan := s.planSplitFor(fewestPool, heldVRAM{}, 20000)
+	plan := s.planSplitFor(fewestPool, heldVRAM{}, need(20000))
 
 	if len(plan.Workers) != 2 || plan.Strategy != "measured-free-vram" {
 		t.Fatalf("expected the unpruned plan, got %+v", plan)
@@ -126,7 +132,7 @@ func TestPlanSplitDoesNotPruneWhenTheModelIsTooLargeForThePool(t *testing.T) {
 
 func TestPlanSplitDoesNotPruneWithoutAModelSize(t *testing.T) {
 	s := fewestFixture(t, 1925)
-	plan := s.planSplitFor(fewestPool, heldVRAM{}, 0)
+	plan := s.planSplitFor(fewestPool, heldVRAM{}, need(0))
 
 	if len(plan.Workers) != 2 || plan.Strategy != "measured-free-vram" {
 		t.Fatalf("unknown model size must keep every laptop, got %+v", plan)
@@ -163,7 +169,7 @@ func TestPlanSplitDoesNotGuessWhenAWorkerIsUnmeasured(t *testing.T) {
 func TestPlanSplitDoesNotPruneWhenThisLaptopIsUnmeasured(t *testing.T) {
 	s := fewestFixture(t, 1925)
 	localVRAMFree = func() (uint64, bool) { return 0, false }
-	plan := s.planSplitFor(fewestPool, heldVRAM{}, 1925)
+	plan := s.planSplitFor(fewestPool, heldVRAM{}, need(1925))
 
 	if len(plan.Workers) != 2 {
 		t.Fatalf("got %+v", plan)
@@ -190,5 +196,70 @@ func TestWorkersForLaunch(t *testing.T) {
 	}
 	if got := workersForLaunch(splitPlan{Workers: []string{"a"}}, 2); !reflect.DeepEqual(got, []string{"a"}) {
 		t.Fatalf("no pool recorded: %v", got)
+	}
+}
+
+// ---- modelNeedMiB: the figure the planner is given ---------------------------
+
+func TestModelNeedGrowsWithContext(t *testing.T) {
+	path := writeModel(t, smallModel(false))
+	// Make the KV cache dominate: a huge context on a tiny model.
+	small := modelNeedMiB(path, 2048, 512)
+	huge := modelNeedMiB(path, 8<<20, 512)
+	if huge <= small {
+		t.Fatalf("a longer context must need more memory: %d then %d", small, huge)
+	}
+	// The old file-size rule is a floor, so this is never less cautious.
+	fileMiB, _ := modelSizeMiB(path)
+	if floor := uint64(float64(fileMiB) * fitHeadroom); small < floor {
+		t.Fatalf("need %d is below the old rule %d", small, floor)
+	}
+}
+
+func TestModelNeedFallsBackToTheFileSizeRule(t *testing.T) {
+	// A file that is not a readable GGUF is still sized by the older rule.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "odd.bin")
+	if err := os.WriteFile(path, make([]byte, 10<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fileMiB := float64(10)
+	if got, want := modelNeedMiB(path, 2048, 512), uint64(fileMiB*fitHeadroom); got != want {
+		t.Fatalf("got %d, want %d", got, want)
+	}
+	// A missing file is unknown (0), which makes the scheduler keep every laptop.
+	if got := modelNeedMiB(filepath.Join(dir, "missing.gguf"), 2048, 512); got != 0 {
+		t.Fatalf("a missing file must be unknown, got %d", got)
+	}
+}
+
+// The reason for this change: at a long context the old rule said a model fit
+// on one laptop when it did not. With the real 3B file at 16,384 tokens the
+// estimator needs 3,933 MiB, where file x 1.15 said 2,215.
+func TestLongContextNoLongerFitsOnOneSmallLaptop(t *testing.T) {
+	dir := os.Getenv("HYPERPOD_TEST_MODEL_DIR")
+	if dir == "" {
+		dir = filepath.Join("..", "test", "models")
+	}
+	path := filepath.Join(dir, "Llama-3.2-3B-Instruct-Q4_K_M.gguf")
+	if _, err := readGGUF(path); err != nil {
+		t.Skip("3B model file not available")
+	}
+	s := fewestFixture(t, 1925)
+	modelSizeMiB = func(p string) (uint64, bool) { // use the real size for the real file
+		fi, err := os.Stat(p)
+		if err != nil {
+			return 0, false
+		}
+		return uint64(fi.Size()+(1<<20)-1) >> 20, true
+	}
+
+	short := s.planSplitFor(fewestPool, heldVRAM{}, modelNeedMiB(path, 2048, 512))
+	if len(short.Workers) != 0 {
+		t.Fatalf("at 2048 tokens the 3B fits this laptop alone: %+v", short)
+	}
+	long := s.planSplitFor(fewestPool, heldVRAM{}, modelNeedMiB(path, 16384, 512))
+	if len(long.Workers) == 0 {
+		t.Fatalf("at 16384 tokens the 3B needs about 3.9 GB and this laptop has 3.2 usable; it must not run alone: %+v", long)
 	}
 }

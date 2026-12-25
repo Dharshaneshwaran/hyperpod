@@ -4,8 +4,47 @@ Current protocol version: application messages are JSON over HTTP; worker
 discovery uses JSON over UDP. Worker telemetry has its own independently
 versioned schema (`schema_version: 1`).
 
-This protocol is intended for a **trusted local network only**. It currently has
-no authentication or encryption.
+This protocol is intended for a **trusted local network only**. It has no
+encryption. The controller's HTTP API can require a bearer token (see
+[Authentication](#authentication)); nothing else is authenticated.
+
+## Authentication
+
+Set `HYPERPOD_API_TOKEN` on the controller to require a token. Every request to
+the controller then needs:
+
+```text
+Authorization: Bearer <token>
+```
+
+This covers every endpoint: `POST /register`, `POST /heartbeat`,
+`POST /infer`, `GET /status`, `GET /pipeline`, `GET /models` and
+`POST /models/select`. Workers send the same header, so set
+`HYPERPOD_API_TOKEN` to the same value on each worker. The dashboard asks for
+the token in the browser and keeps it for that tab only.
+
+A request with no token, or the wrong one, gets HTTP `401`:
+
+```text
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer realm="hyperpod"
+
+{"ok": false, "error": "unauthorized"}
+```
+
+CORS preflight (`OPTIONS`) is answered without a token, because browsers send
+it without credentials. If `HYPERPOD_API_TOKEN` is unset the API is open, as in
+earlier versions, and the controller logs a warning at startup.
+
+What the token does **not** protect:
+
+- UDP discovery on port `50999`. A broadcast cannot carry a token, so any host
+  on the local network can still announce itself as a worker.
+- The `ggml-rpc-server` port (`50052`), which is llama.cpp's own and has no
+  authentication or encryption.
+- A worker's own `/run` endpoint on port `9100`.
+- The token itself: it is sent in clear text over plain HTTP. It stops casual or
+  accidental access on a trusted network, not someone who can read the traffic.
 
 ## Roles
 
@@ -150,6 +189,12 @@ When the model fits on fewer laptops than the pool holds, only those laptops
 are used. The strategy then reads `local-only (...)` when no remote worker is
 needed, or `measured-free-vram (fewest laptops: N of M)` when some are left out,
 and `rpc_workers` lists the laptops actually used.
+
+On a launch that uses only this laptop, the strategy also says where the layers
+went, for example `local-only · 23/33 layers on GPU, rest on CPU` or
+`local-only · all 29 layers on GPU`. The controller chooses that count from its
+memory estimate unless `HYPERPOD_NGL` is set, in which case that value is used
+as given.
 
 ### `POST /infer`
 

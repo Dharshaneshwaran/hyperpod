@@ -250,3 +250,34 @@ heartbeating 1.4 s later** — a live laptop with a dead accelerator, which is
 the condition the exclusion message names.
 
 Full log: [`test/phase9-allnvidia-recovery.log`](test/phase9-allnvidia-recovery.log)
+
+## Single-laptop placement, 24 Dec 2026
+
+Measured on the controller-class laptop alone (RTX 3050 Laptop, 4,096 MiB, Windows,
+llama.cpp build 8986), launching `llama-server` through the HyperPod controller.
+No second laptop and no network were involved. Raw output and every table:
+[`test/phase10-single-gpu-baseline.log`](test/phase10-single-gpu-baseline.log).
+
+| Model | Before (`-ngl 99`) | After (controller's default) | GPU memory |
+|---|---:|---:|---:|
+| Llama 3.1 8B Q4_K_M | 9.4 tok/s | **18.7 tok/s** (23 of 33 layers on the GPU) | 3,851 -> 3,769 MiB |
+| Llama 3.2 3B Q4_K_M | 75.6 tok/s | 74.3 tok/s (all layers fit) | 2,595 MiB, unchanged |
+
+Same weights, same quantisation, same perplexity (8B: 19.4741 at 99 and at 26 layers;
+3B: 26.4294 at micro-batch 512 and 256). The speed-up is placement only: asking for all
+33 layers of a model that does not fit makes the Windows driver move the excess into
+shared system memory over PCIe, which is what cost half the speed.
+
+The memory estimate (`controller/memest.go`) was checked on eight configurations it was
+not fitted to: weights and KV cache matched llama.cpp's own figures to rounding, and the
+total was 0.2-2.1% above the driver's reading in seven (+5.5% at the point where the
+card starts to spill), never below it.
+
+**Speculative decoding (draft-research test T8) was measured and not adopted.** With a
+1B draft the 3B gained nothing at any draft length, a GPU-resident draft crashed this
+llama.cpp build, and on the 8B a CPU-resident draft moved 19.08 to 19.19 tok/s (+0.6%)
+while using 124 MiB more memory. An earlier +18% came from comparing against the badly
+placed baseline.
+
+**Not measured:** wired links (tests T1, T4, T5), more than one laptop, mixture-of-experts
+models (T6, T7, T9), or any quality measure other than perplexity.

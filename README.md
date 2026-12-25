@@ -138,9 +138,18 @@ The playground reports which devices served each answer:
 - Preserves unavailable measurements as JSON `null`; it never invents capacity.
 - Calculates deterministic tensor weights from measured free VRAM minus a
   512 MiB runtime reserve per device.
-- Uses only as many laptops as the model needs. If the model file fits on this
-  laptop's measured free VRAM with 15% headroom, no remote worker is used.
-  This is unit-tested but has not been measured on hardware.
+- Uses only as many laptops as the model needs. If the model's weights, KV cache
+  and compute buffers fit this laptop's measured free VRAM, no remote worker is
+  used. This is unit-tested but has not been measured across several laptops.
+- Predicts a model's GPU memory from its GGUF header (weights, KV cache at the
+  configured context, compute buffers) instead of `file size x 1.15`. On the
+  RTX 3050 the weights and KV cache matched llama.cpp's own figures exactly and
+  the total was 0.2-2.1% above the driver's reading in 7 of 8 held-out
+  configurations (+5.5% at the point where it starts to spill).
+- On a single laptop, offloads only the layers that fit. Requesting every layer
+  of a model that does not fit makes Windows spill it into shared memory:
+  Llama 3.1 8B Q4 decoded at 9.4 tok/s that way and 18.7 tok/s with the 23 of
+  33 layers that fit, with the same perplexity (19.4741).
 - Falls back explicitly to llama.cpp's own device probing when measurements are
   unavailable.
 - Launches and supervises a llama.cpp server over healthy RPC endpoints.
@@ -244,13 +253,20 @@ starts both `ggml-rpc-server` (with a local tensor cache) and the Rust worker.
 - `POST /infer` — run `small` or `big` tier inference
 - UDP `50999` — local worker discovery announcements
 
+To require a token, set `HYPERPOD_API_TOKEN` to the same value on the controller
+and on every worker, then enter it in the dashboard when asked. Without it the
+API is open. What it covers and what it does not:
+[`PROTOCOL.md`](PROTOCOL.md#authentication).
+
 See [`PROTOCOL.md`](PROTOCOL.md) for schemas.
 
 ## Honest limitations
 
 - **Trusted LAN only.** Upstream llama.cpp describes RPC as fragile and insecure.
-  HyperPod currently adds no authentication or encryption. Never expose its RPC
-  ports to the public Internet.
+  HyperPod adds no encryption. The controller API can require a bearer token
+  (`HYPERPOD_API_TOKEN`, see [`PROTOCOL.md`](PROTOCOL.md#authentication)), but it
+  is off by default, and neither the RPC port nor UDP discovery is
+  authenticated. Never expose its RPC ports to the public Internet.
 - **Not a speed-up system.** The measured 3B split across two laptops decoded
   at 11.79 tok/s versus 75.54 tok/s on the ROG alone
   ([`BENCHMARKS.md`](BENCHMARKS.md)), and a third laptop made it slower still
@@ -272,6 +288,12 @@ See [`PROTOCOL.md`](PROTOCOL.md) for schemas.
   answer is not guaranteed to match an uninterrupted one.
 - **Scheduler scope:** weights use measured usable VRAM. Compute throughput and
   network bandwidth are displayed/researched but are not yet scheduler inputs.
+- **The memory estimate is validated narrowly.** It was checked on Llama-family
+  dense models with an f16 KV cache, on one RTX 3050 and one llama.cpp build
+  (8986). Other architectures, a quantised KV cache, other GPUs and the memory
+  of remote devices in a split have not been measured. When the model file
+  cannot be read, HyperPod falls back to the older rule or to llama.cpp's own
+  placement.
 - **A cable between laptops is worth having, but needs matching ports.** A split
   needs about three round trips per token and moves about 96 KB, so speed follows
   round-trip time, not bandwidth (3B: `ms/token = 14.1 + 3.16 x round-trip ms`,

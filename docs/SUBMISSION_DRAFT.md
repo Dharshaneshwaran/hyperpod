@@ -281,8 +281,9 @@ Full method and per-run values: [`../BENCHMARKS.md`](../BENCHMARKS.md).
 
 ## Honest limitations
 
-- Trusted local network only; RPC and controller traffic are not authenticated
-  or encrypted.
+- Trusted local network only. The controller API can require a bearer token
+  (`HYPERPOD_API_TOKEN`, off by default). RPC and UDP discovery are not
+  authenticated, and nothing is encrypted.
 - Recovery rebuilds the pipeline and does not keep the KV cache. The recorded
   recovery runs re-ran the request from the start. The controller can now keep
   the generated text and continue from it, but that path is unit-tested only and

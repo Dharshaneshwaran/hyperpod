@@ -11,7 +11,13 @@
 //	HYPERPOD_MODEL          path to .gguf model (required for supervisor)
 //	HYPERPOD_SERVER_HOST    host llama-server binds to (default 127.0.0.1)
 //	HYPERPOD_SERVER_PORT    port llama-server binds to (default 9931)
-//	HYPERPOD_NGL            gpu layers (default 99)
+//	HYPERPOD_NGL            gpu layers. Unset (the default): a single-laptop launch
+//	                        offloads the layers its memory estimate says fit
+//	                        (launch.go); set: used as given.
+//	HYPERPOD_UBATCH         llama.cpp micro-batch for single-laptop launches
+//	                        (default 256; llama.cpp's own default is 512)
+//	HYPERPOD_CTX            context size (default 2048); also sizes the KV cache
+//	                        in the memory estimate
 //	HYPERPOD_RPC_WORKERS    comma list host:port of ggml-rpc-server endpoints.
 //	                        If set, these are used directly as the split targets.
 package main
@@ -47,6 +53,7 @@ type supervisor struct {
 	host        string
 	port        string
 	ngl         string
+	nglAuto     bool   // HYPERPOD_NGL was not set, so a local launch may choose
 
 	// small-tier model: a separate always-local llama-server (no split) for fast
 	// responses. Optional; enabled when HYPERPOD_SMALL_MODEL is set.
@@ -149,6 +156,9 @@ func newSupervisor() (*supervisor, bool) {
 	host := envDefault("HYPERPOD_SERVER_HOST", "127.0.0.1")
 	port := envDefault("HYPERPOD_SERVER_PORT", "9931")
 	ngl := envDefault("HYPERPOD_NGL", "99")
+	// Only an explicit HYPERPOD_NGL is final. Left unset, a single-laptop launch
+	// picks the layer count that fits (launch.go).
+	nglAuto := os.Getenv("HYPERPOD_NGL") == ""
 
 	var workers []string
 	if rw := os.Getenv("HYPERPOD_RPC_WORKERS"); rw != "" {
@@ -172,6 +182,7 @@ func newSupervisor() (*supervisor, bool) {
 		host:        host,
 		port:        port,
 		ngl:         ngl,
+		nglAuto:     nglAuto,
 		smallModel:  os.Getenv("HYPERPOD_SMALL_MODEL"), // optional
 		smallPort:   envDefault("HYPERPOD_SMALL_PORT", "9932"),
 		rpcWorkers:  workers,
@@ -289,10 +300,11 @@ func (s *supervisor) launchLocked(workers []string) error {
 
 	plan := splitPlan{Workers: append([]string(nil), workers...), Strategy: "llama.cpp-auto"}
 	if s.planner != nil {
-		// The model size lets the planner use only as many laptops as the
-		// model needs. Unknown (zero) means every laptop is used.
-		modelMiB, _ := modelSizeMiB(s.model)
-		plan = s.planner(workers, held, modelMiB)
+		// The memory the model needs lets the planner use only as many laptops
+		// as it needs. Unknown (zero) means every laptop is used. The 512
+		// micro-batch is llama.cpp's default, which a split launch uses.
+		needMiB := modelNeedMiB(s.model, intEnv("HYPERPOD_CTX", 2048), defaultUBatch)
+		plan = s.planner(workers, held, needMiB)
 	}
 	// After a failed load the retry gets the whole pool back (see
 	// workersForLaunch), so --fit can place layers on any laptop.
@@ -311,8 +323,29 @@ func (s *supervisor) launchLocked(workers []string) error {
 	// (on by default) refuses to adjust anything the caller set explicitly,
 	// so -ngl and --tensor-split are left out and it may spill layers to RAM.
 	s.fitMode = s.loadFailures > 0
+	nglArg := s.ngl
+	if !s.fitMode && len(workers) == 0 {
+		// A launch on this laptop alone: place layers by predicted memory and
+		// shrink the micro-batch. See launch.go for the measurements.
+		var model *ggufInfo
+		if g, err := readGGUF(s.model); err == nil {
+			model = g
+		} else {
+			log.Printf("supervisor: cannot read %s for memory accounting (%v); using -ngl %s", s.model, err, s.ngl)
+		}
+		free, known := localFreeForLaunch(held)
+		tune := tuneLocalLaunch(localLaunchInput{
+			Model: model, NGLAuto: s.nglAuto, NGL: s.ngl,
+			Ctx: intEnv("HYPERPOD_CTX", 2048), UBatch: intEnv("HYPERPOD_UBATCH", 0),
+			FreeMiB: free, FreeKnown: known, ReserveMiB: launchMarginMiB,
+		})
+		nglArg = tune.NGL
+		args = append(args, tune.Args...)
+		plan.Strategy += " · " + tune.Summary()
+		log.Printf("supervisor: local launch: -ngl %s %v (%s)", nglArg, tune.Args, tune.Note)
+	}
 	if !s.fitMode {
-		args = append(args, "-ngl", s.ngl)
+		args = append(args, "-ngl", nglArg)
 	}
 	if len(workers) > 0 {
 		args = append(args, "--rpc", strings.Join(workers, ","))

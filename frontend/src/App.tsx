@@ -20,13 +20,53 @@ import {
 } from "@tabler/icons-react";
 import { settle } from "@lucasmarkes/hairline";
 import {
-  CONTROLLER, fetchModels, fetchPipeline, fetchStatus, infer, selectModel,
+  AuthError, CONTROLLER, fetchModels, fetchPipeline, fetchStatus, infer, selectModel, setToken,
   type ModelsResp, type Pipeline, type Worker,
 } from "./api";
 import "./App.css";
 
 type Page = "overview" | "nodes" | "playground";
 type Filter = "all" | "healthy" | "down";
+
+/**
+ * Shown when the controller answers 401. The token is kept for this tab only
+ * (see api.ts) and is never printed back into the page.
+ */
+function TokenGate({ rejected, onSubmit }: { rejected: boolean; onSubmit: (token: string) => void }) {
+  const [value, setValue] = useState("");
+  return (
+    <form
+      className="card token-gate"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (value.trim()) onSubmit(value);
+      }}
+    >
+      <div className="card-head">
+        <h2>{rejected ? "API token rejected" : "API token required"}</h2>
+      </div>
+      <p className="token-gate-msg">
+        {rejected
+          ? "The controller refused the token. Check it matches HYPERPOD_API_TOKEN on the controller."
+          : "This controller was started with HYPERPOD_API_TOKEN. Enter it to view the cluster."}
+      </p>
+      <div className="token-gate-row">
+        <input
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          aria-label="API token"
+          placeholder="API token"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+        />
+        <button className="btn-primary" type="submit" disabled={!value.trim()}>
+          Connect
+        </button>
+      </div>
+    </form>
+  );
+}
 
 function OsIcon({ os }: { os: string }) {
   const o = os.toLowerCase();
@@ -85,6 +125,8 @@ export default function App() {
   });
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [online, setOnline] = useState(false);
+  // Set when the controller answers 401. `rejected` is true if a token was sent.
+  const [auth, setAuth] = useState<{ rejected: boolean } | null>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [sortAsc, setSortAsc] = useState(true);
@@ -143,11 +185,26 @@ export default function App() {
       setWorkers(list);
       setPipeline(await fetchPipeline().catch(() => null));
       setOnline(true);
+      setAuth(null);
       setSelected((cur) => (cur ? (list.find((w) => w.worker_id === cur.worker_id) ?? cur) : cur));
-    } catch {
-      setOnline(false);
+    } catch (e) {
+      if (e instanceof AuthError) {
+        // The controller is reachable but refused us: say so, instead of
+        // reporting it as offline.
+        setOnline(true);
+        setAuth({ rejected: e.hadToken });
+        setWorkers([]);
+      } else {
+        setOnline(false);
+      }
     }
   }, []);
+
+  const submitToken = (token: string) => {
+    setToken(token);
+    setAuth(null);
+    void refresh();
+  };
 
   useEffect(() => {
     window.history.replaceState(null, "", `#${page}`);
@@ -226,7 +283,12 @@ export default function App() {
         setPlacement(d.placement ?? "");
       } else setAnswer(d.loading ? `⏳ ${d.error}` : `Error: ${d.error ?? "unknown"}`);
     } catch (e) {
-      setAnswer(`Request failed: ${String(e)}`);
+      if (e instanceof AuthError) {
+        setAuth({ rejected: e.hadToken });
+        setAnswer(e.message);
+      } else {
+        setAnswer(`Request failed: ${String(e)}`);
+      }
     } finally {
       setBusy(false);
     }
@@ -287,7 +349,9 @@ export default function App() {
         <div className="side-foot">
           <span className={`dot ${online ? "dot-ok" : "dot-down"}`} />
           <div>
-            <div className="side-foot-t">{online ? "Controller online" : "Controller offline"}</div>
+            <div className="side-foot-t">
+              {auth ? (auth.rejected ? "Token rejected" : "Token required") : online ? "Controller online" : "Controller offline"}
+            </div>
             <div className="side-foot-s">{CONTROLLER.replace("http://", "")}</div>
           </div>
         </div>
@@ -309,13 +373,14 @@ export default function App() {
             />
             <kbd>Ctrl K</kbd>
           </label>
-          <span className={`conn ${online ? "conn-ok" : "conn-down"}`}>
-            {online ? <IconCircleCheck size={14} /> : <IconCircleX size={14} />}
-            {online ? "Connected" : "Disconnected"}
+          <span className={`conn ${online && !auth ? "conn-ok" : "conn-down"}`}>
+            {online && !auth ? <IconCircleCheck size={14} /> : <IconCircleX size={14} />}
+            {auth ? "Locked" : online ? "Connected" : "Disconnected"}
           </span>
         </header>
 
         <main className="content">
+          {auth && <TokenGate rejected={auth.rejected} onSubmit={submitToken} />}
           {page === "overview" && (
             <>
               <div className="page-head">
@@ -436,6 +501,9 @@ export default function App() {
                               await selectModel(m.path);
                               setModels(await fetchModels());
                               setPipeline(await fetchPipeline());
+                            } catch (e) {
+                              if (e instanceof AuthError) setAuth({ rejected: e.hadToken });
+                              else throw e;
                             } finally {
                               setSwitching("");
                             }
