@@ -25,6 +25,23 @@ commands. Auto-discovery means workers appear in the dashboard automatically.
    CONTROLLER_IP=192.168.1.20 bash launchers/start-worker.sh
    ```
 
+## On a Mac (Apple silicon) — a pool laptop
+
+One script does everything: it clones HyperPod and llama.cpp (the same release the
+controller uses), builds the RPC server and the worker, shows which network path
+reaches the controller and its round-trip time, starts both, and waits until the
+controller lists the Mac.
+
+```
+curl -fsSL https://raw.githubusercontent.com/Dharshaneshwaran/hyperpod/main/launchers/setup-mac-worker.sh -o setup-mac-worker.sh
+bash setup-mac-worker.sh up CONTROLLER_IP --install-deps
+```
+
+Use the controller's address **on the cable** if you have one. `--also IP` measures a second
+address (for example its Wi-Fi address) so the two can be compared. See `--help` for the
+rest, and [`docs/CABLE_LINK.md`](../docs/CABLE_LINK.md) for the link. The script has been
+checked in a dry run and against a real controller, but **not on a real Mac**.
+
 ## On the TUF (Windows) — a pool laptop
 
 1. Edit `launchers/start-worker.bat` CONFIG block once (CONTROLLER_IP, paths).
