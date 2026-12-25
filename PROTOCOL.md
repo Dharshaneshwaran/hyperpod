@@ -177,6 +177,12 @@ are used. The strategy then reads `local-only (...)` when no remote worker is
 needed, or `measured-free-vram (fewest laptops: N of M)` when some are left out,
 and `rpc_workers` lists the laptops actually used.
 
+On a launch that uses only this laptop, the strategy also says where the layers
+went, for example `local-only · 23/33 layers on GPU, rest on CPU` or
+`local-only · all 29 layers on GPU`. The controller chooses that count from its
+memory estimate unless `HYPERPOD_NGL` is set, in which case that value is used
+as given.
+
 ### `POST /infer`
 
 ```json

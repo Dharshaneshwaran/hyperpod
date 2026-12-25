@@ -62,7 +62,10 @@ flowchart TB
 8. If a required free-memory value is unavailable, HyperPod omits custom
    weights and records `llama.cpp-auto`; it does not invent capacity.
 9. Before weighing, the scheduler picks the fewest laptops that hold the model.
-   It needs the model file size times 1.15 (the catalogue's "fits" headroom).
+   The need is the larger of the estimator's total (weights, KV cache at
+   `HYPERPOD_CTX`, compute buffers, CUDA context; `controller/memest.go`) and
+   the older file-size x 1.15 rule, so it can only be more cautious than that
+   rule. Remote devices' buffers were not measured, so for a split it is a floor.
    The controller's own GPU is counted first. If it covers that, no remote
    worker is used and the strategy reads `local-only (...)`. Otherwise workers
    are added largest first until the total covers it, and the strategy reads

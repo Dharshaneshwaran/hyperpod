@@ -1,0 +1,149 @@
+HyperPod phase 10: single-GPU baseline on the controller-class laptop
+date: 2026-12-24 12:44   machine: RTX 3050 Laptop 4096 MiB (Windows), llama.cpp build 8986 (e82aaf258), CUDA backend
+note: the CUDA runtime DLLs (cudart64_12, cublas64_12) were put on PATH for this process only; without them llama.cpp silently falls back to CPU (17.2 tok/s for 3B).
+command: llama-bench -m <model> -ngl 99 -p 128 -n 128 -r 5 -o md
+
+| model                          |       size |     params | backend    | ngl |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | --: | --------------: | -------------------: |
+| llama 1B Q4_K - Medium         | 762.81 MiB |     1.24 B | CUDA       |  99 |           pp128 |     4665.88 � 236.15 |
+| llama 1B Q4_K - Medium         | 762.81 MiB |     1.24 B | CUDA       |  99 |           tg128 |        167.73 � 0.67 |
+
+build: e82aaf258 (8986)
+
+| model                          |       size |     params | backend    | ngl |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | --: | --------------: | -------------------: |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CUDA       |  99 |           pp128 |     2186.39 � 224.19 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CUDA       |  99 |           tg128 |         71.68 � 0.05 |
+
+build: e82aaf258 (8986)
+
+
+================================================================================
+MEMORY (FIRST PASS, SUPERSEDED - see CORRECTION below): where a model's GPU memory goes
+================================================================================
+Weights, KV cache and compute buffers are read from llama.cpp's own log;
+driver_delta is nvidia-smi memory.used after load minus before (all in MiB).
+The current HyperPod rule is file size x 1.15 (controller/models.go fitHeadroom).
+
+model  ctx   weights    kv  compute    sum  driver_delta  | file x 1.15
+1B     512     762.8  16.0    509.0 1287.8          1112  |    886
+1B    2048     762.8  64.0    509.0 1335.8          1160  |    886
+1B    4096     762.8 128.0    509.0 1399.8          1224  |    886
+1B    8192     762.8 256.0    557.0 1575.8          1376  |    886
+3B     512    1918.3  56.0    513.0 2487.3          2310  |   2215
+3B    2048    1918.3 224.0    561.0 2703.3          2502  |   2215
+3B    4096    1918.3 448.0    513.0 2879.3          2702  |   2215
+3B    8192    1918.3 896.0    525.0 3339.3          3156  |   2215
+
+Exact KV formula, f16 cache: 2 (K and V) x n_layer x ctx x n_head_kv x head_dim x 2 bytes.
+  3B ctx 2048: 2 x 28 x 2048 x 8 x 128 x 2 = 224 MiB (measured 224.0).
+  1B ctx 2048: 2 x 16 x 2048 x 8 x  64 x 2 =  64 MiB (measured  64.0).
+
+Micro-batch (-ub) sets the compute buffer (3B, ctx 2048):
+  ub 512: 561.0 MiB   ub 256: 280.5   ub 128: 140.3   ub 64: 70.1
+Prompt processing, 3B, pp1024 (llama-bench, 3 runs):
+  ub 512: 2167.5 t/s   ub 256: 2162.1 (-0.2%)   ub 128: 1971.7 (-9%)   ub 64: 1729.8 (-20%)
+Decode speed is unchanged by -ub (76.2 vs 75.8 tok/s at 512 vs 64).
+Perplexity (llama-perplexity, 24 chunks x 512, fixed corpus of the repo docs), 3B:
+  ub 512: 26.4294   ub 256: 26.4294 (identical)   ub 64: 26.4449 (+0.06%)
+
+================================================================================
+8B Q4_K_M on this 4 GB card: how many layers to offload (llama-bench, tg64, ub 256)
+================================================================================
+-ngl 99: 8.59 tok/s    -ngl 30: 10.73    -ngl 26: 20.84 (best)    -ngl 22: 16.87
+fine sweep: 24: 19.20   25: 19.12   26: 20.70   27: 15.47   28: 14.11
+Through llama-server (6 fixed prompts, temperature 0, median decode tok/s):
+  -ngl 99: 9.40    -ngl 26: 14.77    llama.cpp --fit (no -ngl): 10.06
+Perplexity, 8B, ngl 99 vs ngl 26: 19.4741 vs 19.4741 (identical to 4 decimals).
+Greedy output differs token-wise between offload settings on 3 of 6 prompts, which is
+floating-point summation order; perplexity shows no quality change.
+
+================================================================================
+SPECULATIVE DECODING (draft model = Llama 3.2 1B Q4_K_M), temperature 0, 6 prompts
+================================================================================
+target 3B, draft on GPU:  base 74.9 tok/s | n4 54.3 | n8 74.1 | n16 73.3   -> no gain
+target 8B (ngl 24, ctx 1024, -fit off), draft on CPU (-ngld 0):
+  base 15.03 | n4 17.54 (acc 0.951) | n8 17.74 (acc 0.922)   -> +18% median
+target 8B ngl 26 + CPU draft n4: 12.38   -> worse than no draft
+Draft on GPU with the 8B: llama-server exits ("invalid vector subscript"), build 8986.
+
+================================================================================
+CORRECTION to the first memory table above
+================================================================================
+llama-server's default --fit mode builds the context twice (a dry run, then the real
+one) and logs a compute buffer for each. The first pass of test/mem_probe.py summed both,
+so every 'compute' figure and every claim built on it was double. Found by cross-checking
+against the driver: 3B ub 512 showed 561 MiB, but 1918.3 + 224 + 280.5 + 79 = 2502 = the
+driver's delta only if compute is 280.5. test/mem_probe.py now keeps the last value.
+Corrected effect of -ub 256 (3B, ctx 2048): compute 280.5 -> 140.3 MiB, a saving of
+about 140 MiB, NOT 280 MiB as first written. KV and weights figures were unaffected.
+
+Corrected matrix (MiB; overhead = driver delta minus the three buffers):
+model ctx  ub   weights    kv  compute  buffers  driver_delta  overhead
+1B     512 512    762.8  16.0    254.5   1033.3          1112      78.7
+1B    2048 512    762.8  64.0    254.5   1081.3          1160      78.7
+1B    8192 512    762.8 256.0    278.5   1297.3          1376      78.7
+1B     512 256    762.8  16.0    127.2    906.0           984      78.0
+1B    8192 256    762.8 256.0    139.3   1158.1          1236      77.9
+3B     512 512   1918.3  56.0    256.5   2230.8          2310      79.2
+3B    2048 512   1918.3 224.0    280.5   2422.8          2502      79.2
+3B    8192 512   1918.3 896.0    262.5   3076.8          3156      79.2
+3B    2048 256   1918.3 224.0    140.3   2282.6          2362      79.4
+3B    8192 256   1918.3 896.0    131.2   2945.5          3024      78.5
+Compute buffer = ubatch x (vocab + embd) x 4 bytes (+0-9%). Overhead (CUDA context) 78-79.5.
+
+================================================================================
+8B Q4_K_M through llama-server, ctx 2048, ub 256, -fit off: layers vs speed (MiB, tok/s)
+================================================================================
+ngl  weights     kv  compute  buffers  driver_delta  decode
+20    2789.3  152.0    129.2   3070.5          3148   13.53
+22    3023.3  168.0    129.2   3320.5          3398   14.44
+23    3155.8  176.0    129.2   3461.0          3538   14.75
+24    3272.9  184.0    129.2   3586.1          3620   15.20   <- best
+25    3389.9  192.0    129.2   3711.1          3616   14.91   (buffers exceed what the driver holds: spilling)
+26    3506.9  200.0    129.2   3836.1          3614   14.85
+llama-bench alone put the optimum at 26 layers (20.8 tok/s); the server needs memory the
+benchmark does not, so the server sweep above is the one to trust.
+
+================================================================================
+HELD-OUT VALIDATION of controller/memest.go (data: controller/testdata/heldout_measured.json)
+================================================================================
+Eight configurations measured AFTER the estimator was written down, on settings it was
+not fitted to (a different quantisation, layer counts 8-21, contexts 1024-8192, ub 128-512).
+model          ngl  ctx   ub | weights meas/est | kv meas/est | driver delta / estimate (error)
+8B Q4_K_M       18  4096  512|    2539.7 / 2540 |  272 / 272  |  3148 / 3177 (+0.9%)
+8B Q4_K_M       21  1024  256|    2906.3 / 2907 |   80 /  80  |  3194 / 3210 (+0.5%)
+8B Q4_K_M       12  8192  128|    1806.6 / 1807 |  352 / 352  |  2306 / 2311 (+0.2%)
+8B Q8_0         12  2048  256|    2963.7 / 2964 |   88 /  88  |  3258 / 3275 (+0.5%)
+8B Q8_0         14  1024  512|    3405.7 / 3406 |   52 /  52  |  3622 / 3823 (+5.5%)  at the spill cliff
+8B Q8_0          8  4096  256|    2079.6 / 2080 |  112 / 112  |  2402 / 2415 (+0.5%)
+3B Q4_K_M       20  4096  512|    1404.3 / 1405 |  304 / 304  |  2068 / 2072 (+0.2%)
+1B Q4_K_M        9  2048  256|     484.1 /  485 |   32 /  32  |   722 /  737 (+2.1%)
+Weights and KV match to rounding in all eight. The total is never below the driver's figure.
+
+================================================================================
+END TO END through the real controller (test/e2e_controller.py), RTX 3050, ctx 2048
+================================================================================
+The controller launched llama-server itself and 3 fixed prompts were decoded at temp 0.
+                                    decode tok/s (3 prompts)            GPU used   strategy line
+8B old  (HYPERPOD_NGL=99)           9.17 / 9.40 / 9.44  median  9.40   3851 MiB   layers placed by llama.cpp
+8B new  (default, 23/33 layers)     18.65 / 18.67 / 18.69  median 18.67  3769 MiB   23/33 layers on GPU, rest on CPU
+3B old  (HYPERPOD_NGL=99)           75.63 / 75.59 / 75.59  median 75.59   2595 MiB
+3B new  (default, all 29 layers)    73.55 / 74.27 / 74.43  median 74.27   2595 MiB   all 29 layers on GPU
+Result: 8B about 2.0x faster with 82 MiB less memory; 3B unchanged (within run-to-run noise).
+Quality: perplexity of the 8B at -ngl 99 and -ngl 26 was 19.4741 in both cases; -ub 256 left the
+3B at 26.4294, identical to the default. Greedy text differs token-for-token on some prompts
+between offload settings (floating-point summation order), which perplexity shows is not a loss.
+
+================================================================================
+SPECULATIVE DECODING: NOT ADOPTED
+================================================================================
+Through the real controller with a CPU-resident 1B draft on the 8B (23 layers):
+  with draft 19.19 tok/s (GPU 3893 MiB)   without 19.08 tok/s (GPU 3769 MiB)   -> +0.6%, +124 MiB
+3B target: no gain at any draft length. A GPU-resident draft crashes build 8986.
+The +18% measured earlier was against the badly placed baseline (15.0 tok/s), so the gain
+came from placement, which this change delivers on its own. Gate T8 (keep only if ms/token
+improves) is not met, so no speculative-decoding code ships.
+
+Not measured here: wired links (T1, T4, T5), other laptops, MoE models (T6, T7, T9), and any
+quality rubric beyond perplexity. This machine has one RTX 3050 Laptop GPU and no cable.
