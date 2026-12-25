@@ -64,6 +64,16 @@ func (r *registry) register(w *worker) {
 	}
 }
 
+// setRPCAddr replaces a known worker's RPC address, used when a faster network
+// path to it has been measured. It does nothing for an unknown worker.
+func (r *registry) setRPCAddr(id, addr string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if w, ok := r.workers[id]; ok {
+		w.RPCAddr = addr
+	}
+}
+
 func (r *registry) isKnown(id string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()

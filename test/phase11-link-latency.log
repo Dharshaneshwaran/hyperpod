@@ -1,0 +1,79 @@
+HyperPod phase 11: what link latency costs a split model, measured with the real llama.cpp RPC code
+date: 2026-12-24   machine: ROG Strix G713RC, RTX 3050 Laptop 4096 MiB, Windows, llama.cpp build 8986
+model: Llama 3.2 3B Instruct Q4_K_M, 3 prompts x 64 tokens, temperature 0, median of the 3 runs
+
+HOW: ggml-rpc-server and llama-server both run on this machine. llama-server uses
+--rpc through test/delay_proxy.py, which adds an exact one-way delay in each direction, with
+--tensor-split 1,1 so half the model really runs on the RPC device. Both halves share one GPU, so
+absolute speeds are NOT what two laptops give. The CHANGE with latency is the result.
+
+THE PROXY WAS CHECKED FIRST (test/proxy_rtt_check.py, 300 one-byte ping-pongs each):
+  asked RTT 0, 0.5, 1, 2, 4, 6, 8, 12, 16 ms -> measured median RTT 0.323, 0.740, 1.245, 2.324,
+  4.299, 6.324, 8.427, 12.461, 16.509 ms. It adds a constant 0.24-0.51 ms. Direct loopback is 0.031 ms.
+
+BASELINES (decode tok/s and ms/token)
+  local only, no RPC:                    77.6 tok/s   12.89 ms/token
+  RPC split, direct, no proxy:           72.3 tok/s   13.84 ms/token   (RPC software path ~0.95 ms/token)
+  RPC split through the proxy, 0 added:  66.7 tok/s   14.99 ms/token   (proxy adds a constant ~0.32 ms RTT)
+
+DELAY SWEEP (two repeats each, repeats agree within 0.5 ms/token)
+  measured RTT (ms)   ms/token (mean of 2)
+        0.32               14.96
+        1.25               18.87
+        2.32               23.34
+        4.30               31.59
+        6.32               30.91   <- the 4.3 -> 6.3 step is flat: a timer artifact in the proxy at this setting
+        8.43               36.43
+       12.46               53.33
+       16.51               68.42
+  fit, all 8 points:                    ms/token = 14.43 + 3.13 x RTT   (R^2 0.977)
+  fit, without the 6.3 ms point:        ms/token = 14.12 + 3.16 x RTT   (R^2 0.988)
+  fit, RTT <= 4.5 ms only:              ms/token = 15.69 + 2.84 x RTT   (R^2 0.883)
+  Read: each round-trip millisecond costs ~3 ms per token, so a token needs ~3 sequential round trips.
+
+COUNTED DIRECTLY (proxy counts direction changes, 480 tokens over 3 long generations):
+  2580 flights = 5.4 per token = 2.7 round trips per token
+  bytes: 11.6 MB to the server, 34.4 MB to the client = 96 KB per token (24 KB out, 72 KB back)
+  The two methods agree (3.2 from the slope, 2.7 from the count; the rest is TCP/scheduling cost).
+  At 10 Gbps, 96 KB takes under 0.1 ms, so bandwidth does not matter; round-trip time does.
+
+MORE REMOTE DEVICES (one RPC server per device, same GPU, same delay on each link)
+  RTT ~1.2 ms:  1 remote device 18.97 ms/token   2 remote devices 23.42
+  RTT ~2.3 ms:  1 remote device 31.37 ms/token   2 remote devices 51.58
+  Each remote device adds its own round trips, so more laptops hurt more as latency rises.
+
+SPECULATIVE DECODING ON A SPLIT (1B draft on the local GPU, n-max 8, 95.6% accepted)
+  RTT 1.0 ms:  no draft 54.5 tok/s   with draft 26.9
+  RTT 4.0 ms:  no draft 34.2 tok/s   with draft  9.9
+  RTT 8.0 ms:  no draft 29.8 tok/s   with draft  7.7
+  The server log confirms the draft ran on CUDA0 only (762 MiB, 17/17 layers), not across the link.
+  NOT ADOPTED: it is worse at every latency tested, in this llama.cpp build.
+
+llama.cpp RPC CODE (test/llama.cpp, checkout of 2026-10-26; the Windows build tested is 8986, so the
+two may differ):
+  TCP_NODELAY is set by set_no_delay() (ggml-rpc/transport.cpp line 705), which socket_t::connect() calls on
+  the client socket (line ~763) and socket_t::accept() calls on each accepted connection (line ~722).
+  An Apple RDMA-over-Thunderbolt transport exists (transport-apple.cpp). Apple TN3205 says it needs
+  macOS 26.2+ on Apple silicon with Thunderbolt 5, between Mac computers. It cannot connect a Mac to a PC.
+  GGML_RPC_DEBUG=2 printed no per-command trace in the Windows build, so command counts came from the proxy.
+
+THE BUG THIS BRANCH FIXES (real controller process, fake worker, controller/discovery.go)
+  A worker advertised its RPC server on 169.254.10.2 while its discovery packet came from 127.0.0.1.
+  Result before: registered rpc_addr = 127.0.0.1:50052, and the log said
+  "advertised rpc=169.254.10.2:50052 but broadcast came from 127.0.0.1; using 127.0.0.1:50052".
+  The discovery loop repeated this every announcement, so a cable address advertised by a worker was
+  always replaced by the address of whichever interface the broadcast left from.
+  After: with two candidates the controller times a TCP connect to each and uses the faster. A worker
+  advertising an UNREACHABLE cable address stayed on Wi-Fi for 8 announcements (real process).
+
+NOT MEASURED HERE
+  A real cable (this laptop has no Thunderbolt or USB4 controller; its 2.5 GbE port was disconnected).
+  Whether the controller picks a really faster path: only decided by unit tests with injected latencies.
+  A Mac: Metal speed, memory, and how llama.cpp splits layers between CUDA and Metal.
+  Whether 255.255.255.255 discovery reaches the controller over a point-to-point link.
+  The fit's constant 14.1 ms on other hardware. Use the slope, and measure your own link.
+
+MEASUREMENT PITFALLS FOUND ALONG THE WAY (kept so they are not repeated)
+  Python socket.create_connection() added ~10 ms on loopback (name resolution); settimeout() made
+  connect() wait on select(), an 11 ms median. A blocking connect to a literal IPv4 address measured
+  0.1-0.3 ms. test/link_check.py uses that. Go's net.DialTimeout median was below the clock tick.
