@@ -97,6 +97,19 @@ What the token does **not** protect:
 Unknown groups and values are `null`, never fabricated zeros. The legacy `gpu`
 field is retained for compatibility; `telemetry.gpu` is authoritative.
 
+### Choosing a network path
+
+A worker may be reachable at more than one address, for example Wi-Fi and a direct
+cable. The controller registers a worker at once using the address its discovery
+broadcast came from, and measures the others in the background. For each distinct
+IPv4 address the worker advertised (`rpc_addr`, `address`) or its broadcast came
+from, it times a TCP connect to the worker's HTTP port, and when it finds a faster
+reachable address it uses that host, with the worker's own RPC port, for RPC. It
+re-measures every five minutes and logs the decision. Only private, link-local
+(169.254/16) and 100.64/10 addresses are probed from a worker's advertisement, and
+a worker advertising an unreachable address stays on the address it was reached at.
+See [`docs/CABLE_LINK.md`](docs/CABLE_LINK.md).
+
 ### `POST /heartbeat`
 
 Sent every three seconds. Telemetry is sampled by one shared collector every

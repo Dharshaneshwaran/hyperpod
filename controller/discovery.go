@@ -70,6 +70,10 @@ func (s *server) startDiscovery() {
 		// the worker over the same path that already worked in one direction.
 		s.replyWithControllerAddr(conn, src)
 
+		// What the worker said about itself, kept before the code below replaces
+		// it with the broadcast source (see chooseRPCAddr).
+		advertisedRPC, advertisedAddr := a.RPCAddr, a.Address
+
 		// If the worker did not know its own IP, fall back to the UDP source IP.
 		if a.Address == "" {
 			a.Address = "http://" + src.IP.String() + ":9100"
@@ -81,6 +85,9 @@ func (s *server) startDiscovery() {
 		// that reaches us, so it is the safer choice in both cases.
 		if addr, why := resolveRPCAddrWithPort(a.RPCAddr, a.RPCPort, src.IP.String()); why != "" {
 			log.Printf("discovery: worker %q %s", a.WorkerID, why)
+			a.RPCAddr = addr
+		}
+		if addr, ok := s.chooseRPCAddr(a.WorkerID, advertisedRPC, advertisedAddr, a.RPCPort, src.IP.String()); ok {
 			a.RPCAddr = addr
 		}
 
