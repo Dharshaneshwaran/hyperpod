@@ -533,6 +533,21 @@ func main() {
 		log.Printf("supervisor mode disabled (Phase 1 dispatch mode)")
 	}
 
+	token := apiTokenFromEnv()
+	if token == "" {
+		log.Printf("WARNING: HYPERPOD_API_TOKEN is not set, so the controller API is open to anyone who can reach %s", addr)
+	} else {
+		log.Printf("API token required on every endpoint (Authorization: Bearer ...)")
+	}
+
+	log.Printf("HyperPod controller listening on %s", addr)
+	if err := http.ListenAndServe(addr, s.handler(token)); err != nil {
+		log.Fatalf("controller failed: %v", err)
+	}
+}
+
+// routes is every endpoint the controller serves.
+func (s *server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /register", s.handleRegister)
 	mux.HandleFunc("POST /heartbeat", s.handleHeartbeat)
@@ -541,11 +556,13 @@ func main() {
 	mux.HandleFunc("GET /pipeline", s.handlePipeline)
 	mux.HandleFunc("GET /models", s.handleModels)
 	mux.HandleFunc("POST /models/select", s.handleSelectModel)
+	return mux
+}
 
-	log.Printf("HyperPod controller listening on %s", addr)
-	if err := http.ListenAndServe(addr, withCORS(mux)); err != nil {
-		log.Fatalf("controller failed: %v", err)
-	}
+// handler is the whole HTTP stack: CORS outermost so preflight and 401s carry
+// the headers the dashboard needs, then the token check, then the routes.
+func (s *server) handler(token string) http.Handler {
+	return withCORS(requireToken(token, s.routes()))
 }
 
 // withCORS allows the React dashboard (served from a different origin/port) to
@@ -554,7 +571,7 @@ func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return

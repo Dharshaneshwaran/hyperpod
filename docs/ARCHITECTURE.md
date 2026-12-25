@@ -148,8 +148,9 @@ to match an uninterrupted one.
 HyperPod is currently limited to a trusted local network:
 
 - llama.cpp RPC has no authentication or encryption.
-- Controller APIs have no authentication.
-- UDP discovery accepts local broadcasts.
+- The controller API can require a bearer token (`HYPERPOD_API_TOKEN`). It is
+  off by default, and the token travels in clear text over plain HTTP.
+- UDP discovery accepts local broadcasts, and the token does not cover it.
 - The controller is a single point of failure.
 
 Do not expose ports 50052, 8080, 9100 or 50999 to the public Internet.

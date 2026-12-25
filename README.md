@@ -244,13 +244,20 @@ starts both `ggml-rpc-server` (with a local tensor cache) and the Rust worker.
 - `POST /infer` — run `small` or `big` tier inference
 - UDP `50999` — local worker discovery announcements
 
+To require a token, set `HYPERPOD_API_TOKEN` to the same value on the controller
+and on every worker, then enter it in the dashboard when asked. Without it the
+API is open. What it covers and what it does not:
+[`PROTOCOL.md`](PROTOCOL.md#authentication).
+
 See [`PROTOCOL.md`](PROTOCOL.md) for schemas.
 
 ## Honest limitations
 
 - **Trusted LAN only.** Upstream llama.cpp describes RPC as fragile and insecure.
-  HyperPod currently adds no authentication or encryption. Never expose its RPC
-  ports to the public Internet.
+  HyperPod adds no encryption. The controller API can require a bearer token
+  (`HYPERPOD_API_TOKEN`, see [`PROTOCOL.md`](PROTOCOL.md#authentication)), but it
+  is off by default, and neither the RPC port nor UDP discovery is
+  authenticated. Never expose its RPC ports to the public Internet.
 - **Not a speed-up system.** The measured 3B split across two laptops decoded
   at 11.79 tok/s versus 75.54 tok/s on the ROG alone
   ([`BENCHMARKS.md`](BENCHMARKS.md)), and a third laptop made it slower still
