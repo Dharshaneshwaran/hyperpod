@@ -299,8 +299,9 @@ See [`PROTOCOL.md`](PROTOCOL.md) for schemas.
   round-trip time, not bandwidth (3B: `ms/token = 14.1 + 3.16 x round-trip ms`,
   measured with the real RPC code through a delay proxy on one machine). The
   controller now uses a faster reachable address for RPC when a worker has more
-  than one. It has not been measured on a real cable. A USB-C cable between two
-  ordinary USB ports forms no network; both ends need Thunderbolt/USB4 or
+  than one. It has not been measured on a real cable. Two ordinary USB ports
+  do not form a network by default, and a Mac's direct USB-C network function did
+  not work with Windows here (issue #5); both ends need Thunderbolt/USB4 or
   Ethernet. See [`docs/CABLE_LINK.md`](docs/CABLE_LINK.md).
 - **Discovery is one local broadcast domain.** Routed networks require manual
   endpoints or a future discovery mechanism.
