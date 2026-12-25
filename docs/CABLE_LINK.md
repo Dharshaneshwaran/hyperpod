@@ -35,9 +35,20 @@ typically well under one. `test/link_check.py` measures yours.
 
 ## What you need
 
-Both ends must support the link. **A plain USB-C cable between two ordinary USB
-ports does not create a network.** That is not a HyperPod limit; USB needs one
-host and one device.
+Both ends must support the link. **Two ordinary USB ports joined by a USB-C cable
+do not form a network by default**: USB needs one host and one device. That is
+not a HyperPod limit.
+
+There is one exception worth knowing about, and it did not work here. An Apple
+silicon Mac connected host-to-host over USB-C presents itself as a USB device
+named "Mac" (`05AC:1905`) with a *private* network function (CDC-NCM, the same
+kind iPhones and iPads use). A Linux kernel patch discussion (April to May 2026)
+says it lacks the status endpoint that generic NCM drivers expect, so they fail
+to bind. On the Windows controller used for these measurements the device was
+seen with its network interfaces failing to start (problem codes 10 and 28), and
+no adapter appeared (issue #5). The `apple-ncm` project lists a Windows driver as
+"coming soon"; its Windows folder held only a `.gitignore` when checked. Treat
+this path as unavailable on Windows until a working driver exists.
 
 | Link | Needs | Notes |
 |---|---|---|
@@ -59,6 +70,29 @@ or later **and Thunderbolt 5**, and Apple describes it as peer-to-peer between
 Mac computers (Apple TN3205). A Mac to a PC cannot use it. What you get is IP
 over Thunderbolt, which Apple says has higher latency and CPU cost than RDMA.
 
+## If no network adapter appears
+
+Read-only checks that separate "bad cable" from "driver problem". None of them
+change a setting.
+
+- **Windows:** `Get-PnpDevice | Where-Object InstanceId -like 'USB\VID_05AC&PID_1905*'`
+  lists the Mac. If it is listed, with network interfaces showing problem codes
+  10 or 28, the cable and port work at the USB level and the failure is driver
+  binding. If nothing is listed, check the cable and port first. Also look in
+  Device Manager > Network adapters; a Thunderbolt link shows as
+  "Thunderbolt(TM) Networking".
+- **Mac:** `system_profiler SPThunderboltDataType` says "No device connected" when
+  the other end has no Thunderbolt or USB4 controller. `networksetup
+  -listallhardwareports` and `ifconfig` show whether any new interface became
+  active and has a `169.254.x.x` address.
+- **Either side:** `ping` the other machine's address on that interface. A link
+  that shows an address but does not answer is a firewall or routing problem, not
+  a cable problem.
+
+If the cable link does not come up, Wi-Fi works (it is what the measurements in
+this guide describe), and so does Ethernet: the ROG's 2.5 GbE port with a USB-C
+Ethernet adapter on the Mac. Neither Ethernet nor the Thunderbolt case has been
+measured here.
 ## Steps
 
 1. **Join the machines** with the cable. On macOS the link shows as
