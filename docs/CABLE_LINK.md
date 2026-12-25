@@ -1,7 +1,9 @@
 # Connecting two laptops with a cable
 
 This guide is for putting HyperPod's split traffic on a direct cable instead of
-Wi-Fi, for example a MacBook (M-series) and a PC joined by Thunderbolt or USB4.
+Wi-Fi. The supported options are Wi-Fi and Ethernet (see "Supported options");
+Thunderbolt/USB4 and a direct USB-C cable to a Windows controller are explained
+below, with why they are not.
 
 It separates what was **measured**, what was **read from documentation**, and
 what **has not been tried on real hardware**. The last list is the one to check
@@ -33,36 +35,75 @@ them, and Llama 3.2 3B Q4_K_M (`test/rpc_latency_probe.py`,
 Wi-Fi round trips are typically several milliseconds and vary; a direct cable is
 typically well under one. `test/link_check.py` measures yours.
 
-## What you need
+## Supported options
 
-Both ends must support the link. **Two ordinary USB ports joined by a USB-C cable
-do not form a network by default**: USB needs one host and one device. That is
-not a HyperPod limit.
+- **Wi-Fi.** Tested. The multi-laptop runs in this repository were done over
+  Wi-Fi.
+- **Ethernet:** the controller's 2.5 GbE port, a cable, and a USB-C Ethernet
+  adapter on the Mac. This is the supported wired option. It has **not been
+  measured with HyperPod yet**. The controller picks the faster of a worker's
+  reachable addresses by itself, and bandwidth is not the constraint (see above),
+  so a 2.5 GbE link is more than enough; the round trip is what matters, and
+  `test/link_check.py` measures it.
 
-There is one exception worth knowing about, and it did not work here. An Apple
-silicon Mac connected host-to-host over USB-C presents itself as a USB device
-named "Mac" (`05AC:1905`) with a *private* network function (CDC-NCM, the same
-kind iPhones and iPads use). A Linux kernel patch discussion (April to May 2026)
-says it lacks the status endpoint that generic NCM drivers expect, so they fail
-to bind. On the Windows controller used for these measurements the device was
-seen with its network interfaces failing to start (problem codes 10 and 28), and
-no adapter appeared (issue #5). The `apple-ncm` project lists a Windows driver as
-"coming soon"; its Windows folder held only a `.gitignore` when checked. Treat
-this path as unavailable on Windows until a working driver exists.
+Nothing else is documented as supported. The two sections below explain why a
+direct USB-C cable to a Windows controller and a Thunderbolt/USB4 link are not.
 
-| Link | Needs | Notes |
-|---|---|---|
-| Thunderbolt / USB4 networking | Thunderbolt 3, 4 or USB4 on **both** machines, and a Thunderbolt or USB4 cable | Appears as a network adapter on each side. The speed is the cable's and ports' rating. |
-| Ethernet | An Ethernet port on each side (or a USB-C Ethernet adapter), and a cable | Works with any laptop. A 2.5 GbE link is far more than the 96 KB per token needs. |
+## Why a direct USB-C cable to Windows is not supported
+
+Two ordinary USB ports joined by a USB-C cable do not form a network by default:
+USB needs one host and one device. That is not a HyperPod limit.
+
+There is one exception, and it did not work here. An Apple silicon Mac connected
+host-to-host over USB-C presents itself as a USB device named "Mac"
+(`05AC:1905`) with a *private* network function (CDC-NCM, the same kind iPhones
+and iPads use). A Linux kernel patch discussion (April to May 2026) says it lacks
+the status endpoint that generic NCM drivers expect, so they fail to bind. On the
+Windows controller used for these measurements the device was seen with its
+network interfaces failing to start (problem codes 10 and 28), and no adapter
+appeared (issue #5).
+
+**Source targeting `PID_1905` exists, but there is no reviewed,
+production-signed, ready-to-install Windows release.** Checked on 2026-12-25 in
+`shrekoverflow/apple-ncm`:
+
+- Its `NCM-Driver-for-Windows` folder holds driver source forked from Microsoft's
+  sample NCM driver (C and C++), build and install scripts, a Visual Studio
+  solution, and explicit handling for `VID 0x05AC, PID 0x1905`.
+- It has **no GitHub release, no tag, and no built or signed package** (no `.sys`,
+  `.cat` or `.cer` files).
+- Its own scripts build the driver on your machine and sign it with a
+  **self-signed** certificate. That is not a production signature.
+- I have not reviewed the code, built it, or installed it.
+
+**Do not use the `by1907047/apple-usb-ncm` alpha package for this Mac.** It
+targets `PID_1902` (an M1 MacBook Pro), while this Mac appears as `PID_1905`. It
+is also test-signed, which means Windows test-signing mode and no normal Secure
+Boot.
+
+What would make direct USB-C safe to support on Windows is a driver that:
+
+- matches the composite parent `USB\VID_05AC&PID_1905`;
+- handles Apple's missing interrupt-status endpoint;
+- is **reviewed** and **production-signed** (x64), so it works without Windows
+  test-signing mode and with normal Secure Boot enabled;
+- comes with repeatable installation, removal and recovery instructions.
+
+Until one exists, use Wi-Fi or Ethernet.
+
+## Thunderbolt / USB4
+
+Thunderbolt/USB4 networking works only when **both** machines have Thunderbolt 3,
+4 or USB4. It appears as a network adapter on each side, at the speed of the
+cable and ports. It is not a supported option here because the development
+laptop has no Thunderbolt or USB4 controller, so it was never tested.
 
 On the development laptop used for these measurements (ROG Strix G713RC),
 Windows lists only an AMD USB 2.0 and a USB 3.10 host controller and no USB4 or
 Thunderbolt device, and the maker lists its Type-C port as USB 3.2 Gen 2
-(10 Gbps). **It cannot form a Thunderbolt link with a Mac.** Its 2.5 GbE port can
-form an Ethernet link to a Mac with a USB-C Ethernet adapter. Check your own
+(10 Gbps). **It cannot form a Thunderbolt link with a Mac.** Check your own
 machine: in Windows, *Device Manager > Network adapters* should show
 "Thunderbolt(TM) Networking" when a Thunderbolt link is connected.
-
 ### What does not apply
 
 Apple's RDMA over Thunderbolt (llama.cpp has a transport for it) needs macOS 26.2
@@ -89,17 +130,18 @@ change a setting.
   that shows an address but does not answer is a firewall or routing problem, not
   a cable problem.
 
-If the cable link does not come up, Wi-Fi works (it is what the measurements in
-this guide describe), and so does Ethernet: the ROG's 2.5 GbE port with a USB-C
-Ethernet adapter on the Mac. Neither Ethernet nor the Thunderbolt case has been
-measured here.
-## Steps
+If a direct link does not come up, use a supported option above: Wi-Fi, or
+Ethernet with a USB-C adapter on the Mac.
 
-1. **Join the machines** with the cable. On macOS the link shows as
-   *Thunderbolt Bridge* in *System Settings > Network*; on Windows as
-   "Thunderbolt(TM) Networking". Both sides usually self-assign `169.254.x.x`
-   addresses. Note the address each side got (`ifconfig` on macOS, `ipconfig` on
-   Windows).
+## Steps (Thunderbolt/USB4 or Ethernet)
+
+1. **Join the machines** with the cable. For Ethernet, plug the cable between the
+   controller's Ethernet port and the Mac's USB-C Ethernet adapter; with no
+   router both sides usually self-assign `169.254.x.x` addresses. For
+   Thunderbolt/USB4 (both ends must have it), the link shows as *Thunderbolt
+   Bridge* in *System Settings > Network* on macOS and as
+   "Thunderbolt(TM) Networking" on Windows. Note the address each side got
+   (`ifconfig` on macOS, `ipconfig` on Windows).
 2. **Check it is a different path from Wi-Fi.** From the controller laptop, run
    `python test/link_check.py <wifi-address> <cable-address> --port 9100`. The
    cable should answer and be faster. If the cable does not answer, the machines

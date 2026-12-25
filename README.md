@@ -299,10 +299,12 @@ See [`PROTOCOL.md`](PROTOCOL.md) for schemas.
   round-trip time, not bandwidth (3B: `ms/token = 14.1 + 3.16 x round-trip ms`,
   measured with the real RPC code through a delay proxy on one machine). The
   controller now uses a faster reachable address for RPC when a worker has more
-  than one. It has not been measured on a real cable. Two ordinary USB ports
-  do not form a network by default, and a Mac's direct USB-C network function did
-  not work with Windows here (issue #5); both ends need Thunderbolt/USB4 or
-  Ethernet. See [`docs/CABLE_LINK.md`](docs/CABLE_LINK.md).
+  than one. It has not been measured on a real cable. The supported options are
+  Wi-Fi and Ethernet (the controller's 2.5 GbE port plus a USB-C Ethernet adapter
+  on the Mac; not yet measured with HyperPod). A direct USB-C cable to a Windows
+  controller is not supported: a Mac's USB-C network function did not work with
+  Windows here (issue #5), and there is no reviewed, production-signed Windows
+  driver for it. Thunderbolt/USB4 needs both ends to have it. See [`docs/CABLE_LINK.md`](docs/CABLE_LINK.md).
 - **Discovery is one local broadcast domain.** Routed networks require manual
   endpoints or a future discovery mechanism.
 - **macOS/Metal RPC was validated in one heterogeneous three-machine run.**
